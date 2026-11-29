@@ -2,16 +2,20 @@
 
 """Tests for the inductor-template capture hook in capture.py."""
 
+import json
 import sys
+import tempfile
 import types
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 try:
-    from triton.benchmarks.tools.capture import CaptureSession
+    from triton.benchmarks.tools.capture import CaptureSession, write_case
 except ImportError:
     # Plain python3 (no buck packaging): the module lives next to this test.
     # pyrefly: ignore [missing-import]
-    from capture import CaptureSession
+    from capture import CaptureSession, write_case
 
 
 class _FakeTensor:
@@ -59,6 +63,25 @@ class _FakeKernel:
         self.name = "triton_tem_fused_mm_0"
         self.metadata = None
         self.asm = {"llir": "define void @k() {}"}
+
+
+class WriteCaseTest(unittest.TestCase):
+    def test_same_kernel_writes_identical_metadata_without_timestamp(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "compile.json"
+            with patch(f"{write_case.__module__}.triton_provenance", return_value={}):
+                options = {
+                    "arch": "gfx942",
+                    "source": "tlx_ops",
+                    "target": "mm",
+                    "case": "case",
+                }
+                entry = write_case(directory, _FakeKernel(), **options)
+                self.assertNotIn("exported_at", entry)
+                first = path.read_bytes()
+                self.assertEqual(json.loads(first), entry)
+                write_case(directory, _FakeKernel(), **options)
+                self.assertEqual(path.read_bytes(), first)
 
 
 def _launcher_with_kernel(kernel):

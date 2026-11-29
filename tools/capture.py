@@ -40,7 +40,8 @@ import hashlib
 import json
 import os
 import re
-import time
+import shutil
+from pathlib import Path
 
 MANIFEST_VERSION = 1
 
@@ -534,7 +535,6 @@ def write_case(
         "input_spec": input_spec or {},
         "extra": extra or {},
         "provenance": triton_provenance(),
-        "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     with open(os.path.join(out_dir, "compile.json"), "w") as f:
         json.dump(entry, f, indent=2, sort_keys=True)
@@ -944,12 +944,18 @@ def write_run_manifest(
         "manifest_version": MANIFEST_VERSION,
         "arch": arch,
         "triton_channel": "beta",
-        "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "provenance": triton_provenance(),
-        "artifacts": entries,
+        "artifacts": [dict(entry) for entry in entries],
         "failures": failures,
     }
+    return _write_manifest(out_root, arch, manifest)
+
+
+def _write_manifest(out_root: str, arch: str, manifest: dict) -> str:
     path = os.path.join(out_root, arch, "manifest.json")
+    manifest.pop("exported_at", None)
+    for entry in manifest["artifacts"]:
+        entry.pop("exported_at", None)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
         json.dump(manifest, f, indent=2, sort_keys=True)
@@ -957,53 +963,121 @@ def write_run_manifest(
     return path
 
 
-def append_run_manifest(
-    out_root: str, arch: str, source: str, entries: list[dict], failures: list[dict]
-) -> str:
-    """Merge one source's results into the per-arch run manifest.
+def parse_generation_commit(value: str) -> str:
+    if re.fullmatch(r"[0-9a-f]{40}", value) is None or value == "0" * 40:
+        raise ValueError("expected a full Sapling commit hash")
+    return value
 
-    Drivers run sequentially (tlx_ops, tlx_tutorials, tritonbench), each
-    appending its section; re-running a source replaces that source's section.
-    Returns the manifest path.
-    """
+
+def _update_generation_hashes(
+    manifest: dict,
+    source: str,
+    targets: set[str] | None,
+    entries: list[dict],
+    failures: list[dict],
+    generation_commit: str | None,
+) -> None:
+    hashes = manifest.get("automation_hashes")
+    if not isinstance(hashes, dict):
+        hashes = {}
+    previous = hashes.pop(source, None)
+    source_hashes = {}
+    if targets is not None:
+        if isinstance(previous, str) and source == "tlx_ops":
+            source_hashes = {
+                a["target"]: previous
+                for a in manifest.get("artifacts", [])
+                if a.get("source") == source and a["target"] not in targets
+            }
+        elif isinstance(previous, dict):
+            source_hashes = {
+                key: value for key, value in previous.items() if key not in targets
+            }
+    if generation_commit is not None:
+        failed = {f["target"] for f in failures if f.get("status") != "skipped"}
+        source_hashes.update(
+            (e["target"], generation_commit)
+            for e in entries
+            if e["target"] not in failed
+        )
+    if source_hashes:
+        hashes[source] = source_hashes
+    if hashes:
+        manifest["automation_hashes"] = hashes
+    else:
+        manifest.pop("automation_hashes", None)
+
+
+def _remove_replaced_cases(
+    out_root: str, arch: str, source: str, replaced: list[dict], retained: list[dict]
+) -> None:
+    def case_paths(records: list[dict]) -> set[Path]:
+        paths = set()
+        for record in records:
+            target, case = record.get("target"), record.get("case")
+            if (
+                target
+                and case
+                and target not in (".", "..")
+                and case not in (".", "..")
+            ):
+                paths.add(Path(case_dir(out_root, arch, source, target, case)))
+        return paths
+
+    source_root = Path(out_root, arch, source).resolve()
+    for path in case_paths(replaced) - case_paths(retained):
+        if path.is_dir() and path.resolve().parent.parent == source_root:
+            shutil.rmtree(path)
+
+
+def append_run_manifest(
+    out_root: str,
+    arch: str,
+    source: str,
+    entries: list[dict],
+    failures: list[dict],
+    *,
+    targets: set[str] | None = None,
+    generation_commit: str | None = None,
+) -> str:
+    """Replace one source or a selected set of recipes, preserving other hashes."""
     path = os.path.join(out_root, arch, "manifest.json")
-    manifest: dict | None = None
-    if os.path.exists(path):
-        try:
-            with open(path) as f:
-                manifest = json.load(f)
-        except Exception:
-            manifest = None
-    if not manifest:
+    manifest: dict
+    try:
+        with open(path) as f:
+            manifest = json.load(f)
+    except FileNotFoundError:
         manifest = {
             "manifest_version": MANIFEST_VERSION,
             "arch": arch,
             "triton_channel": "beta",
-            "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "provenance": triton_provenance(),
             "artifacts": [],
             "failures": [],
         }
-    hashes = manifest.get("automation_hashes")
-    if isinstance(hashes, dict):
-        hashes.pop(source, None)
-    manifest["artifacts"] = [
-        a for a in manifest.get("artifacts", []) if a.get("source") != source
-    ]
-    manifest["failures"] = [
-        x for x in manifest.get("failures", []) if x.get("source") != source
-    ]
-    for e in entries:
-        e = dict(e)
-        e["source"] = source
-        manifest["artifacts"].append(e)
-    for x in failures:
-        x = dict(x)
-        x["source"] = source
-        manifest["failures"].append(x)
-    manifest["exported_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(manifest, f, indent=2, sort_keys=True)
-        f.write("\n")
-    return path
+
+    def replaced(record: dict) -> bool:
+        return record.get("source") == source and (
+            targets is None or record.get("target") in targets
+        )
+
+    if generation_commit is not None:
+        parse_generation_commit(generation_commit)
+        prior = manifest.get("artifacts", [])
+        failed = {f["target"] for f in failures if f.get("status") != "skipped"}
+        _remove_replaced_cases(
+            out_root,
+            arch,
+            source,
+            [a for a in prior if replaced(a) and a.get("target") not in failed],
+            entries
+            + [a for a in prior if a.get("source") == source and not replaced(a)],
+        )
+    _update_generation_hashes(
+        manifest, source, targets, entries, failures, generation_commit
+    )
+    for field, records in (("artifacts", entries), ("failures", failures)):
+        manifest[field] = [
+            record for record in manifest.get(field, []) if not replaced(record)
+        ] + [dict(record, source=source) for record in records]
+    return _write_manifest(out_root, arch, manifest)
