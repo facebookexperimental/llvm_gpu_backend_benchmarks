@@ -76,7 +76,12 @@ def llc_target_args(arch: str, case_dir: Path) -> list[str]:
 
 
 def main() -> int:
-    root = Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
+    root = Path(
+        sys.argv[1] if len(sys.argv) > 1 else "fbexperimental_triton_tlx_ops"
+    ).resolve()
+    kernels = sorted(root.rglob("kernel.llir"))
+    if not kernels:
+        raise SystemExit(f"no kernel.llir files found under {root}")
     llc = find_llc()
     version_lines = subprocess.run(
         [llc, "--version"], capture_output=True, text=True, check=True
@@ -85,7 +90,6 @@ def main() -> int:
         (line.strip() for line in version_lines if "LLVM version" in line),
         version_lines[0].strip(),
     )
-    kernels = sorted(root.rglob("kernel.llir"))
     results = []
     failures = 0
     for llir in kernels:

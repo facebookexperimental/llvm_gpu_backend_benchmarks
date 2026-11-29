@@ -7,8 +7,8 @@ allocation, scheduling, and runtime performance across LLVM GPU targets
 
 ## Examples
 
-Benchmark cases are organized by workload. See each subdirectory for the
-kernel sources, input shapes, and expected outputs for that case.
+Generated benchmarks live under `fbexperimental_triton_tlx_ops/<arch>/`.
+See each workload directory for its kernel inputs, shapes, and expected outputs.
 
 ## Requirements
 

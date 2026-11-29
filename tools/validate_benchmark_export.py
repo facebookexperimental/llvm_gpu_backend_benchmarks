@@ -10,7 +10,7 @@ provides deeper checks.
 
 Optional changed-file input checks benchmark scope and kernel/config pairing::
 
-    fbpython validate_benchmark_export.py --arch gfx942 --out ..
+    fbpython validate_benchmark_export.py --arch gfx942 --out ../fbexperimental_triton_tlx_ops
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import os
 import re
 import sys
 
-BENCHMARKS_PREFIX = "fbcode/triton/benchmarks"
+BENCHMARKS_PREFIX = "fbcode/triton/benchmarks/fbexperimental_triton_tlx_ops"
 
 _LOC_DEF_RE = re.compile(r"^\s*#loc\d*\s*=")
 _LOC_CALL_RE = re.compile(r" loc\(")
@@ -370,10 +370,12 @@ def main(argv=None) -> int:
         dirs: dict[str, set[str]] = {}
         for f in files:
             rel = _repo_rel(f)
-            parts = rel.split("/")
-            if len(parts) >= 6:
-                key = "/".join(parts[3:6])
-                dirs.setdefault(key, set()).add(parts[-1])
+            prefix = f"{BENCHMARKS_PREFIX}/{args.arch}/"
+            if rel.startswith(prefix):
+                parts = rel.removeprefix(prefix).split("/")
+                if len(parts) == 4:
+                    key = "/".join(parts[:-1])
+                    dirs.setdefault(key, set()).add(parts[-1])
         for key in sorted(dirs):
             names = dirs[key]
             has_kernel = any(n.startswith("kernel.") for n in names)

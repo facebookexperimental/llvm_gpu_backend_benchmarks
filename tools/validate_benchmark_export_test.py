@@ -104,12 +104,32 @@ def _write_case(root: str, llir: str = _CLEAN_LLIR) -> str:
 
 class GateTest(unittest.TestCase):
     def test_benchmark_only(self) -> None:
-        ok = ["fbcode/triton/benchmarks/gfx942/tlx_ops/mm/case1/kernel.llir"]
+        ok = [
+            "fbcode/triton/benchmarks/fbexperimental_triton_tlx_ops/gfx942/tlx_ops/mm/case1/kernel.llir"
+        ]
         self.assertEqual(check_benchmark_only(ok, "gfx942", "tlx_ops/mm"), [])
-        bad = ok + ["fbcode/triton/beta/foo.py"]
+        bad = ok + ["fbcode/triton/benchmarks/gfx942/tlx_ops/mm/case1/kernel.llir"]
         self.assertEqual(len(check_benchmark_only(bad, "gfx942", "tlx_ops/mm")), 1)
-        wrong_arch = ["fbcode/triton/benchmarks/gfx950/tlx_ops/mm/case1/kernel.llir"]
+        wrong_arch = [
+            "fbcode/triton/benchmarks/fbexperimental_triton_tlx_ops/gfx950/tlx_ops/mm/case1/kernel.llir"
+        ]
         self.assertEqual(len(check_benchmark_only(wrong_arch, "gfx942")), 1)
+
+    def test_changed_file_gate_requires_config_under_nested_corpus(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_case(tmp)
+            kernel = (
+                "fbcode/triton/benchmarks/fbexperimental_triton_tlx_ops/"
+                "gfx942/tlx_ops/mm/case1/kernel.llir"
+            )
+            paths = os.path.join(tmp, "changed.txt")
+            args = ["--arch", "gfx942", "--out", tmp, "--changed-files", paths]
+            with open(paths, "w") as f:
+                f.write(kernel + "\n")
+            self.assertEqual(main(args), 1)
+            with open(paths, "a") as f:
+                f.write(kernel.removesuffix("kernel.llir") + "compile.json\n")
+            self.assertEqual(main(args), 0)
 
     def test_loc_detection(self) -> None:
         self.assertEqual(find_loc_problems("kernel.ttir", _CLEAN_TTIR), [])
