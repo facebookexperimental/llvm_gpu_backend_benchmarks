@@ -55,6 +55,31 @@ def _matching_config(configs, values: dict):
     return matches[0]
 
 
+def parse_winner_config(raw) -> dict | None:
+    """Parse a stored ``winner_config`` into a config dict, or None.
+
+    Writers have produced two recoverable encodings: a Python dict literal
+    (``repr(config.all_kwargs())`` from the capture hook) and canonical JSON
+    (``_canonical`` from ``TuningReplay`` timings, which uses JSON
+    booleans/null). ``ast.literal_eval`` alone rejects the JSON form
+    (``false``/``true``/``null``), so try JSON first, then literal_eval.
+    A dict value is accepted as-is. Anything else -- including opaque
+    ``"<...Config object at 0x...>"`` strings, which carry no config data
+    -- returns None instead of inventing a selection.
+    """
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    for parse in (json.loads, ast.literal_eval):
+        try:
+            config = parse(raw)
+        except (ValueError, SyntaxError, TypeError):
+            continue
+        return config if isinstance(config, dict) else None
+    return None
+
+
 def _legacy_configs(
     artifacts: list[dict], workload: str, kernel: str
 ) -> list[dict] | None:
@@ -65,12 +90,8 @@ def _legacy_configs(
             continue
         if artifact.get("kernel_name") != kernel:
             continue
-        raw = (artifact.get("extra") or {}).get("winner_config")
-        if not raw:
-            continue
-        try:
-            config = ast.literal_eval(raw) if isinstance(raw, str) else raw
-        except (ValueError, SyntaxError):
+        config = parse_winner_config((artifact.get("extra") or {}).get("winner_config"))
+        if config is None:
             continue
         ms = artifact.get("latency_ms")
         if (

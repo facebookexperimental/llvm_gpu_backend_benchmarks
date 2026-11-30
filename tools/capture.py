@@ -36,6 +36,7 @@ by wrapping ``triton.autotune``'s config list at capture time.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -493,6 +494,53 @@ def _snapshot_pre_hashes(jit_fn, args, kwargs) -> dict:
         return {}
 
 
+def normalize_winner_config(value) -> str | None:
+    """Return the canonical JSON encoding of a winner config, or None.
+
+    Accepts a Triton ``Config`` (via ``all_kwargs``), a dict, or a string in
+    either recoverable encoding (canonical JSON or a Python dict literal).
+    Raises ``ValueError`` for anything else -- including opaque
+    ``"<...Config object at 0x...>"`` strings. Such strings carry no config
+    data: writing one into a manifest silently makes the selection
+    unrecoverable on the next refresh (``tuning_replay`` can only replay
+    configs it can parse), so fail loudly at export time instead of
+    publishing a manifest that will block the next regeneration. This is
+    deliberately the writer gate only: manifests being carried forward may
+    still contain legacy opaque entries for targets not being regenerated,
+    and those are the retune workers' problem, not this export's.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        for parse in (json.loads, ast.literal_eval):
+            try:
+                config = parse(raw)
+            except (ValueError, SyntaxError, TypeError):
+                continue
+            if isinstance(config, dict):
+                break
+            raise ValueError(f"winner_config is not a config dict: {value!r:.120}")
+        else:
+            raise ValueError(
+                f"winner_config is not a recoverable tuning selection: {value!r:.120}"
+            )
+    elif isinstance(value, dict):
+        config = value
+    else:
+        all_kwargs = getattr(value, "all_kwargs", None)
+        if not callable(all_kwargs):
+            raise ValueError(f"winner_config is not serializable: {value!r:.120}")
+        config = all_kwargs()
+        if not isinstance(config, dict):
+            raise ValueError(
+                f"winner_config all_kwargs() did not return a dict: {value!r:.120}"
+            )
+    return json.dumps(config, sort_keys=True, separators=(",", ":"))
+
+
 def write_case(
     out_dir: str,
     kernel,
@@ -508,6 +556,9 @@ def write_case(
     launch: dict | None = None,
 ) -> dict:
     """Write one captured kernel's artifacts + compile.json. Returns the manifest entry."""
+    extra = dict(extra) if extra else {}
+    if "winner_config" in extra:
+        extra["winner_config"] = normalize_winner_config(extra["winner_config"])
     os.makedirs(out_dir, exist_ok=True)
     asm = getattr(kernel, "asm", {}) or {}
     files: dict[str, dict] = {}

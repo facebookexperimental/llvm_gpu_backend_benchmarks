@@ -14,12 +14,18 @@ try:
     from triton.benchmarks.tools.capture import (
         append_run_manifest,
         CaptureSession,
+        normalize_winner_config,
         write_case,
     )
 except ImportError:
     # Plain python3 (no buck packaging): the module lives next to this test.
     # pyrefly: ignore [missing-import]
-    from capture import append_run_manifest, CaptureSession, write_case
+    from capture import (
+        append_run_manifest,
+        CaptureSession,
+        normalize_winner_config,
+        write_case,
+    )
 
 
 class _FakeTensor:
@@ -86,6 +92,39 @@ class WriteCaseTest(unittest.TestCase):
                 self.assertEqual(json.loads(first), entry)
                 write_case(directory, _FakeKernel(), **options)
                 self.assertEqual(path.read_bytes(), first)
+
+    def test_winner_config_is_normalized_to_canonical_json(self) -> None:
+        class _Config:
+            def all_kwargs(self):
+                return {"BLOCK": 16, "multicast": False}
+
+        self.assertEqual(
+            normalize_winner_config(_Config()),
+            '{"BLOCK":16,"multicast":false}',
+        )
+        self.assertEqual(normalize_winner_config("{'BLOCK': 16}"), '{"BLOCK":16}')
+        self.assertEqual(normalize_winner_config({"BLOCK": 16}), '{"BLOCK":16}')
+        self.assertIsNone(normalize_winner_config(None))
+
+    def test_opaque_winner_config_is_rejected_at_write_time(self) -> None:
+        with self.assertRaises(ValueError):
+            normalize_winner_config(
+                "<triton.runtime.autotuner.Config object at 0x7f123456>"
+            )
+        with tempfile.TemporaryDirectory() as directory:
+            with patch(f"{write_case.__module__}.triton_provenance", return_value={}):
+                with self.assertRaises(ValueError):
+                    write_case(
+                        directory,
+                        _FakeKernel(),
+                        arch="gfx942",
+                        source="tlx_ops",
+                        target="mm",
+                        case="case",
+                        extra={
+                            "winner_config": "<triton.runtime.autotuner.Config object at 0x1>"
+                        },
+                    )
 
 
 def _launcher_with_kernel(kernel):

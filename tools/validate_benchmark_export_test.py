@@ -197,6 +197,33 @@ class ManifestTest(unittest.TestCase):
         with open(self.path, "w") as stream:
             json.dump(manifest, stream)
 
+    def test_opaque_winner_config_fails_target_scoped_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_case(tmp)
+            manifest_path = os.path.join(tmp, "gfx942", "manifest.json")
+            with open(manifest_path) as f:
+                manifest = json.load(f)
+            manifest["artifacts"][0]["extra"] = {
+                "winner_config": "<triton.runtime.autotuner.Config object at 0x1>"
+            }
+            with open(manifest_path, "w") as f:
+                json.dump(manifest, f)
+            report = validate_tree(tmp, "gfx942", "tlx_ops", "mm")
+            self.assertIn("manifest.json", report["failures"])
+            self.assertTrue(
+                any("winner_config" in p for p in report["failures"]["manifest.json"])
+            )
+            # Unscoped validation carries legacy entries forward: only the
+            # target under validation is judged on recoverability.
+            report = validate_tree(tmp, "gfx942")
+            self.assertFalse(
+                any(
+                    "winner_config" in p
+                    for problems in report["failures"].values()
+                    for p in problems
+                )
+            )
+
     def test_stale_manifest_hash_fails(self) -> None:
         manifest = self.read_manifest()
         manifest["artifacts"][0]["files"]["llir"]["sha256"] = "0" * 64

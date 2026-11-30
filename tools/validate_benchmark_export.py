@@ -16,6 +16,7 @@ Optional changed-file input checks benchmark scope and kernel/config pairing::
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -203,7 +204,32 @@ def _load_json(path: str) -> dict:
     return value
 
 
-def _manifest_entry(entry: dict, cases: dict, arch: str) -> tuple[tuple, list[str]]:
+def _winner_config_recoverable(raw) -> bool:
+    """True when a stored winner_config parses to a config dict.
+
+    Mirrors ``tuning_replay.parse_winner_config`` (this tool is stdlib-only
+    and must not import the replay machinery): canonical JSON first, then
+    a Python dict literal. Opaque ``"<...Config object at 0x...>"`` strings
+    carry no config data and are unrecoverable.
+    """
+    if raw is None:
+        return True
+    if isinstance(raw, dict):
+        return True
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    for parse in (json.loads, ast.literal_eval):
+        try:
+            config = parse(raw)
+        except (ValueError, SyntaxError, TypeError):
+            continue
+        return isinstance(config, dict)
+    return False
+
+
+def _manifest_entry(
+    entry: dict, cases: dict, arch: str, *, check_winner_config: bool = False
+) -> tuple[tuple, list[str]]:
     key = tuple(entry.get(field) for field in ("source", "target", "case"))
     if not all(isinstance(part, str) and part for part in key):
         return (), ["manifest artifact has an invalid source, target, or case"]
@@ -217,6 +243,13 @@ def _manifest_entry(entry: dict, cases: dict, arch: str) -> tuple[tuple, list[st
         problems.append(f"{name}: architecture mismatch")
     if not entry.get("files") or entry.get("files") != info.get("files"):
         problems.append(f"{name}: manifest file records disagree with compile.json")
+    if check_winner_config and not _winner_config_recoverable(
+        (entry.get("extra") or {}).get("winner_config")
+    ):
+        problems.append(
+            f"{name}: winner_config is not a recoverable tuning selection; "
+            "retune this target to establish one before publishing"
+        )
     return key, problems
 
 
@@ -233,7 +266,12 @@ def _manifest_coverage(
             continue
         if target and entry.get("target") != target:
             continue
-        key, errors = _manifest_entry(entry, cases, arch)
+        # Only the target under validation is judged on winner_config
+        # recoverability: legacy manifests legitimately carry opaque
+        # entries for other targets until those targets are retuned.
+        key, errors = _manifest_entry(
+            entry, cases, arch, check_winner_config=bool(target)
+        )
         problems.extend(errors)
         if key in seen:
             problems.append(f"duplicate manifest artifact: {key}")

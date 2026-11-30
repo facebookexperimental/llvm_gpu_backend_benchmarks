@@ -6,7 +6,11 @@ import unittest
 from contextlib import nullcontext
 from types import SimpleNamespace
 
-from triton.benchmarks.tools.tuning_replay import SelectionUnavailable, TuningReplay
+from triton.benchmarks.tools.tuning_replay import (
+    parse_winner_config,
+    SelectionUnavailable,
+    TuningReplay,
+)
 
 
 def _kernel() -> None:
@@ -133,6 +137,64 @@ class TuningReplayTest(unittest.TestCase):
             self.assertEqual(tuner.run(64), {"BLOCK": 16})
         self.assertEqual(tuner.benchmarks, 0)
         self.assertNotIn("tuned_at", next(iter(replay.records.values())))
+
+    def test_json_winner_config_is_replayed(self) -> None:
+        # TuningReplay timings are canonical JSON (json.dumps), which uses
+        # false/true/null -- ast.literal_eval alone rejects those, so the
+        # legacy parser must accept JSON too.
+        artifacts = [
+            {
+                "case": "case",
+                "kernel_name": "_kernel",
+                "latency_ms": 2.0,
+                "extra": {"winner_config": '{"BLOCK": 16}'},
+            }
+        ]
+        knobs = _knobs()
+        tuner = _Autotuner(knobs)
+        replay = TuningReplay({}, artifacts, None, False)
+        replay.workload = "case"
+        with replay.install(_Autotuner, knobs):
+            self.assertEqual(tuner.run(64), {"BLOCK": 16})
+        self.assertEqual(tuner.benchmarks, 0)
+
+    def test_parse_winner_config_accepts_json_booleans(self) -> None:
+        # Canonical JSON (TuningReplay timings) uses false/true/null,
+        # which ast.literal_eval rejects on its own.
+        self.assertEqual(
+            parse_winner_config('{"BLOCK": 16, "multicast": false}'),
+            {"BLOCK": 16, "multicast": False},
+        )
+        self.assertEqual(parse_winner_config("{'BLOCK': 16}"), {"BLOCK": 16})
+        self.assertEqual(parse_winner_config({"BLOCK": 16}), {"BLOCK": 16})
+        self.assertIsNone(
+            parse_winner_config(
+                "<triton.runtime.autotuner.Config object at 0x7f123456>"
+            )
+        )
+        self.assertIsNone(parse_winner_config(None))
+        self.assertIsNone(parse_winner_config("16"))
+
+    def test_opaque_config_object_winner_is_unrecoverable(self) -> None:
+        artifacts = [
+            {
+                "case": "case",
+                "kernel_name": "_kernel",
+                "latency_ms": 2.0,
+                "extra": {
+                    "winner_config": (
+                        "<triton.runtime.autotuner.Config object at 0x7f123456>"
+                    )
+                },
+            }
+        ]
+        knobs = _knobs()
+        tuner = _Autotuner(knobs)
+        replay = TuningReplay({}, artifacts, None, False)
+        replay.workload = "case"
+        with replay.install(_Autotuner, knobs), self.assertRaises(SelectionUnavailable):
+            tuner.run(64)
+        self.assertEqual(tuner.benchmarks, 0)
 
     def test_refresh_only_selects_saved_workloads(self) -> None:
         history = self._record()
