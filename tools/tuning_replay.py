@@ -40,7 +40,7 @@ def _identity(autotuner, args, kwargs) -> tuple[str, tuple]:
     return f"{fn.__module__}.{fn.__qualname__}", tuple(key)
 
 
-def _matching_config(configs, values: dict):
+def _matching_config(configs, values: dict, context: str = ""):
     matches = [
         config
         for config in configs
@@ -49,8 +49,16 @@ def _matching_config(configs, values: dict):
     if not matches or any(
         config.pre_hook is not matches[0].pre_hook for config in matches
     ):
+        candidates = ", ".join(
+            _canonical(config.all_kwargs()) for config in configs[:8]
+        )
+        if len(configs) > 8:
+            candidates += f", ... ({len(configs)} candidates)"
         raise SelectionUnavailable(
-            "saved configuration is missing or ambiguous in the current candidates; assess the change and use --retune explicitly"
+            "saved configuration is missing or ambiguous in the current "
+            f"candidates; assess the change and use --retune explicitly"
+            f"{f' [{context}]' if context else ''}: "
+            f"wanted {_canonical(values)}; candidates: {candidates or '(none)'}"
         )
     return matches[0]
 
@@ -304,7 +312,14 @@ class TuningReplay:
             autotuner.cache[key] = cached
 
     def _reuse(self, original, autotuner, args, kwargs, identity, cache_key, record):
-        winner = _matching_config(autotuner.configs, record["config"])
+        winner = _matching_config(
+            autotuner.configs,
+            record["config"],
+            context=(
+                f"{record['kernel']} (workload {self.workload}): "
+                "saved winner configuration"
+            ),
+        )
         cached = autotuner.cache.get(cache_key)
         autotuner.cache[cache_key] = winner
         try:
@@ -335,20 +350,58 @@ class TuningReplay:
 
     def _compile_other_options(self, autotuner, args, kwargs, record: dict) -> None:
         # Compile retained alternatives without running their kernels or timing them.
+        # An alternative is not the winner: if it no longer matches any
+        # current candidate, or no longer compiles under warmup, drop it
+        # from the retained record instead of failing the whole workload.
+        # Warmup compilation is not the sweep path that established the
+        # record (the sweep benchmarks each config for real), so a
+        # warmup-only failure -- e.g. a TMA descriptor shape that
+        # specializes differently under warmup -- must not discard a
+        # winner that compiles and launches. Dropping the alternative
+        # from ``record["configs"]`` is what ``_reuse`` writes back into
+        # the ledger, so the next refresh no longer retries it: the
+        # record self-heals. The winner itself is never dropped here;
+        # its failure still fails closed in ``_reuse``.
+        kept: list[dict] = []
         for option in record.get("configs", []):
-            values = option["config"]
-            if values == record["config"]:
+            values = option.get("config") if isinstance(option, dict) else None
+            if not isinstance(values, dict):
+                logger.warning(
+                    "Dropping malformed retained alternative for %s (workload %s): %r",
+                    record["kernel"],
+                    self.workload,
+                    option,
+                )
                 continue
-            candidate = _matching_config(autotuner.configs, values)
-            options = {**kwargs, **candidate.all_kwargs()}
+            if values == record["config"]:
+                kept.append(option)
+                continue
             try:
+                candidate = _matching_config(
+                    autotuner.configs,
+                    values,
+                    context=(
+                        f"{record['kernel']} (workload {self.workload}): "
+                        "retained alternative"
+                    ),
+                )
+                options = {**kwargs, **candidate.all_kwargs()}
                 compiled = autotuner.fn.run(*args, **{**options, "warmup": True})
-            except Exception as error:  # noqa: BLE001 - any warmup failure fails closed
-                raise SelectionUnavailable(
-                    f"{record['kernel']}: retained alternative no longer compiles; assess it before using --retune"
-                ) from error
+            except Exception as error:  # noqa: BLE001 - drop one dead alternative
+                logger.warning(
+                    "Dropping retained alternative for %s (workload %s) "
+                    "that no longer matches or compiles: %s: %s",
+                    record["kernel"],
+                    self.workload,
+                    _canonical(values),
+                    error,
+                )
+                continue
+            kept.append(option)
             self.timings[id(compiled)] = (_canonical(values), option["latency_ms"])
             self.recompiled[id(compiled)] = (autotuner.fn, args, options)
+        if len(kept) != len(record.get("configs", [])):
+            record["configs"] = kept
 
     @contextmanager
     def install(self, autotuner_cls, knobs) -> Iterator[None]:

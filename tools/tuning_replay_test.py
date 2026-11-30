@@ -232,7 +232,12 @@ class TuningReplayTest(unittest.TestCase):
             tuner.run(64)
         self.assertEqual(tuner.benchmarks, 0)
 
-    def test_retained_alternative_failure_fails_closed(self) -> None:
+    def test_retained_alternative_failure_drops_it_and_replays_winner(self) -> None:
+        # Warmup compilation is not the sweep path that established the
+        # record: an alternative that fails only under warmup (e.g. a
+        # TMA descriptor shape that specializes differently) must not
+        # discard the winner, and must be pruned so the next refresh
+        # does not retry it.
         history = self._record()
         knobs = _knobs()
         tuner = _Autotuner(knobs)
@@ -241,12 +246,59 @@ class TuningReplayTest(unittest.TestCase):
         compile_fn = tuner.fn.run
 
         def _compile(n: int, *, BLOCK: int, warmup: bool):
-            if BLOCK != 32:
+            if BLOCK != 32 and BLOCK != 64:
                 raise RuntimeError("alternative no longer compiles")
             return compile_fn(n, BLOCK=BLOCK, warmup=warmup)
 
         tuner.fn.run = _compile
-        with replay.install(_Autotuner, knobs), self.assertRaises(SelectionUnavailable):
+        with self.assertLogs(level="WARNING") as logs:
+            with replay.install(_Autotuner, knobs):
+                self.assertEqual(tuner.run(64), {"BLOCK": 32})
+        self.assertEqual(tuner.benchmarks, 0)
+        self.assertEqual(tuner.warmed, [64])
+        self.assertTrue(
+            any("Dropping retained alternative" in line for line in logs.output)
+        )
+        record = next(iter(replay.records.values()))
+        self.assertEqual(
+            [option["config"]["BLOCK"] for option in record["configs"]], [32, 64]
+        )
+        # The pruned record replays without retrying the dead alternative.
+        tuner.warmed = []
+        replay2 = TuningReplay(replay.records, [], None, False)
+        replay2.workload = "case"
+        with replay2.install(_Autotuner, knobs):
+            self.assertEqual(tuner.run(64), {"BLOCK": 32})
+        self.assertEqual(tuner.warmed, [64])
+
+    def test_unmatched_retained_alternative_is_dropped(self) -> None:
+        history = self._record()
+        knobs = _knobs()
+        tuner = _Autotuner(knobs)
+        tuner.configs = [config for config in tuner.configs if config.block != 64]
+        replay = TuningReplay(history, [], None, False)
+        replay.workload = "case"
+        with replay.install(_Autotuner, knobs):
+            self.assertEqual(tuner.run(64), {"BLOCK": 32})
+        self.assertEqual(tuner.benchmarks, 0)
+        self.assertEqual(tuner.warmed, [16])
+        record = next(iter(replay.records.values()))
+        self.assertEqual(
+            [option["config"]["BLOCK"] for option in record["configs"]], [32, 16]
+        )
+
+    def test_winner_mismatch_error_names_workload_and_wanted_config(self) -> None:
+        history = self._record()
+        record = next(iter(history.values()))
+        record["config"] = {"BLOCK": 128}
+        knobs = _knobs()
+        tuner = _Autotuner(knobs)
+        replay = TuningReplay(history, [], None, False)
+        replay.workload = "case"
+        with (
+            replay.install(_Autotuner, knobs),
+            self.assertRaisesRegex(SelectionUnavailable, r"_kernel.*case.*BLOCK.*128"),
+        ):
             tuner.run(64)
         self.assertEqual(tuner.benchmarks, 0)
 
