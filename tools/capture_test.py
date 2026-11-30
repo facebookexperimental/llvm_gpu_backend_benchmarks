@@ -11,11 +11,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 try:
-    from triton.benchmarks.tools.capture import CaptureSession, write_case
+    from triton.benchmarks.tools.capture import (
+        append_run_manifest,
+        CaptureSession,
+        write_case,
+    )
 except ImportError:
     # Plain python3 (no buck packaging): the module lives next to this test.
     # pyrefly: ignore [missing-import]
-    from capture import CaptureSession, write_case
+    from capture import append_run_manifest, CaptureSession, write_case
 
 
 class _FakeTensor:
@@ -202,3 +206,38 @@ class CaptureAutotunerTest(unittest.TestCase):
         autotuner.run(*args, 256, 1, 1, stream=0)
         self.assertEqual(session.kernels, [("triton_tem_fused_mm_0", kernel)])
         self.assertEqual(session.launches[id(kernel)]["grid"], [256, 1, 1])
+
+
+class AppendRunManifestTest(unittest.TestCase):
+    def test_full_run_preserves_failed_target_autotune(self) -> None:
+        with tempfile.TemporaryDirectory() as out_root:
+            arch = "sm90"
+            manifest = {
+                "manifest_version": 1,
+                "arch": arch,
+                "triton_channel": "beta",
+                "provenance": {},
+                "artifacts": [],
+                "failures": [],
+                "autotune": {
+                    "tlx_ops": {
+                        "good_op": {"key": "old-winner"},
+                        "bad_op": {"key": "old-winner"},
+                    }
+                },
+            }
+            manifest_dir = Path(out_root, arch)
+            manifest_dir.mkdir(parents=True)
+            (manifest_dir / "manifest.json").write_text(json.dumps(manifest))
+            append_run_manifest(
+                out_root,
+                arch,
+                "tlx_ops",
+                [{"target": "good_op", "case": "case"}],
+                [{"target": "bad_op", "case": "*", "error": "boom"}],
+                tuning_records={"good_op": {"key": "new-winner"}},
+            )
+            updated = json.loads((manifest_dir / "manifest.json").read_text())
+            records = updated["autotune"]["tlx_ops"]
+            self.assertEqual(records["good_op"], {"key": "new-winner"})
+            self.assertEqual(records["bad_op"], {"key": "old-winner"})

@@ -546,11 +546,14 @@ def _run_wrapper(session, original_run):
     """JITFunction.run wrapper capturing compiles plus launch metadata."""
 
     def run_and_capture(jit_fn, *args, **kwargs):
+        warmup = kwargs.get("warmup", False)
         pre_hashes = (
-            {} if session._bench_active else _snapshot_pre_hashes(jit_fn, args, kwargs)
+            {}
+            if session._bench_active or warmup
+            else _snapshot_pre_hashes(jit_fn, args, kwargs)
         )
         int_values = _snapshot_int_values(
-            session, jit_fn, args, kwargs, copy=not session._bench_active
+            session, jit_fn, args, kwargs, copy=not (session._bench_active or warmup)
         )
         compiled = original_run(jit_fn, *args, **kwargs)
         # Cache-hit relaunches return the same object (manual benchmark
@@ -914,6 +917,15 @@ class CaptureSession:
         self._patches = []
         return False
 
+    def apply_tuning_replay(self, tuning) -> None:
+        self.timings.update(tuning.timings)
+        for _, compiled in self.kernels:
+            replay = tuning.recompiled.get(id(compiled))
+            if replay is None:
+                continue
+            fn, args, kwargs = replay
+            self.launches[id(compiled)] = record_launch(fn, args, kwargs, compiled)
+
     def config_selection_report(self) -> dict:
         return dict(self._config_stats)
 
@@ -1039,6 +1051,7 @@ def append_run_manifest(
     *,
     targets: set[str] | None = None,
     generation_commit: str | None = None,
+    tuning_records: dict | None = None,
 ) -> str:
     """Replace one source or a selected set of recipes, preserving other hashes."""
     path = os.path.join(out_root, arch, "manifest.json")
@@ -1076,6 +1089,34 @@ def append_run_manifest(
     _update_generation_hashes(
         manifest, source, targets, entries, failures, generation_commit
     )
+    if tuning_records is not None:
+        tuning = manifest.setdefault("autotune", {})
+        source_records = tuning.setdefault(source, {})
+        if targets is None:
+            # Full runs only repopulate successful targets: keep the saved
+            # selections of failed targets instead of dropping them.
+            failed_targets = {
+                f["target"]
+                for f in failures
+                if f.get("target") and f.get("status") != "skipped"
+            }
+            preserved = {
+                target: records
+                for target, records in source_records.items()
+                if target in failed_targets
+            }
+            source_records.clear()
+            source_records.update(preserved)
+        else:
+            for target in targets:
+                source_records.pop(target, None)
+        source_records.update(
+            {target: records for target, records in tuning_records.items() if records}
+        )
+        if not source_records:
+            tuning.pop(source)
+        if not tuning:
+            manifest.pop("autotune")
     for field, records in (("artifacts", entries), ("failures", failures)):
         manifest[field] = [
             record for record in manifest.get(field, []) if not replaced(record)

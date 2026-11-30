@@ -1,0 +1,205 @@
+# (c) Meta Platforms, Inc. and affiliates. Confidential and proprietary.
+
+from __future__ import annotations
+
+import unittest
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+from triton.benchmarks.tools.tuning_replay import SelectionUnavailable, TuningReplay
+
+
+def _kernel() -> None:
+    pass
+
+
+class _Config:
+    pre_hook = None
+
+    def __init__(self, block: int) -> None:
+        self.block = block
+
+    def all_kwargs(self) -> dict[str, int]:
+        return {"BLOCK": self.block}
+
+
+class _Autotuner:
+    arg_names = ["N"]
+    keys = ["N"]
+    base_fn = staticmethod(_kernel)
+
+    def __init__(self, knobs) -> None:
+        self.knobs = knobs
+        self.cache = {}
+        self.cache_results = True
+        self.configs = [_Config(16), _Config(32), _Config(64)]
+        self.warmed = []
+        self.fn = SimpleNamespace(run=self._compile)
+        self.benchmarks = 0
+
+    def _compile(self, n: int, *, BLOCK: int, warmup: bool):
+        if not warmup:
+            raise AssertionError("replay must not launch alternatives")
+        self.warmed.append(BLOCK)
+        return object()
+
+    def run(self, n: int, **kwargs):
+        key = (n,)
+        if key not in self.cache:
+            self.benchmarks += 1
+            self.configs_timings = dict(zip(self.configs, ([2.0], [1.0], [4.0])))
+            self.cache[key] = self.configs[1]
+            if self.knobs.autotuning.listener:
+                self.knobs.autotuning.listener(fn=_kernel, key=key, cache_hit=False)
+        self.best_config = self.cache[key]
+        return self.best_config.all_kwargs()
+
+
+def _knobs():
+    return SimpleNamespace(
+        autotuning=SimpleNamespace(listener=None, scope=nullcontext),
+        runtime=SimpleNamespace(
+            use_autotune_c_cache=True, enable_c_cache=True, scope=nullcontext
+        ),
+    )
+
+
+class TuningReplayTest(unittest.TestCase):
+    def _record(self) -> dict:
+        knobs = _knobs()
+        tuner = _Autotuner(knobs)
+        replay = TuningReplay({}, [], "a" * 40, False)
+        replay.workload = "case"
+        with replay.install(_Autotuner, knobs):
+            self.assertEqual(tuner.run(64), {"BLOCK": 32})
+            self.assertEqual(tuner.run(64), {"BLOCK": 32})
+        self.assertEqual(tuner.benchmarks, 1)
+        self.assertTrue(tuner.cache_results)
+        self.assertEqual(len(replay.records), 1)
+        return replay.records
+
+    def test_refresh_replays_winner_and_alternatives_without_retiming(self) -> None:
+        history = self._record()
+        knobs = _knobs()
+        tuner = _Autotuner(knobs)
+        replay = TuningReplay(history, [], "b" * 40, False)
+        replay.workload = "case"
+        with replay.install(_Autotuner, knobs):
+            self.assertEqual(tuner.run(64), {"BLOCK": 32})
+        self.assertEqual(tuner.benchmarks, 0)
+        self.assertEqual(tuner.warmed, [16, 64])
+        self.assertEqual(replay.records, history)
+
+    def test_explicit_retune_ignores_cache_and_stamps_actual_sweep(self) -> None:
+        history = self._record()
+        knobs = _knobs()
+        tuner = _Autotuner(knobs)
+        tuner.cache[(64,)] = tuner.configs[0]
+        replay = TuningReplay(history, [], "b" * 40, True)
+        replay.workload = "case"
+        with replay.install(_Autotuner, knobs):
+            self.assertEqual(tuner.run(64), {"BLOCK": 32})
+        self.assertEqual(tuner.benchmarks, 1)
+        self.assertEqual(tuner.cache[(64,)].all_kwargs(), {"BLOCK": 16})
+        record = next(iter(replay.records.values()))
+        self.assertEqual(record["tuned_commit"], "b" * 40)
+        self.assertIn("tuned_at", record)
+
+    def test_removed_selection_fails_without_a_sweep(self) -> None:
+        history = self._record()
+        knobs = _knobs()
+        tuner = _Autotuner(knobs)
+        tuner.configs[1] = _Config(128)
+        replay = TuningReplay(history, [], None, False)
+        replay.workload = "case"
+        with replay.install(_Autotuner, knobs), self.assertRaises(SelectionUnavailable):
+            tuner.run(64)
+        self.assertEqual(tuner.benchmarks, 0)
+
+    def test_recoverable_legacy_config_is_replayed_without_inventing_date(self) -> None:
+        artifacts = [
+            {
+                "case": "case",
+                "kernel_name": "_kernel",
+                "latency_ms": 2.0,
+                "extra": {"winner_config": "{'BLOCK': 16}"},
+            }
+        ]
+        knobs = _knobs()
+        tuner = _Autotuner(knobs)
+        replay = TuningReplay({}, artifacts, None, False)
+        replay.workload = "case"
+        with replay.install(_Autotuner, knobs):
+            self.assertEqual(tuner.run(64), {"BLOCK": 16})
+        self.assertEqual(tuner.benchmarks, 0)
+        self.assertNotIn("tuned_at", next(iter(replay.records.values())))
+
+    def test_refresh_only_selects_saved_workloads(self) -> None:
+        history = self._record()
+        replay = TuningReplay(history, [{"case": "case__k2"}], None, False)
+        self.assertTrue(replay.includes("case"))
+        self.assertFalse(replay.includes("other"))
+        with self.assertRaisesRegex(SelectionUnavailable, "saved workload"):
+            replay.require_coverage()
+
+    def test_unknown_workload_skip_is_logged(self) -> None:
+        history = self._record()
+        replay = TuningReplay(history, [{"case": "case__k2"}], None, False)
+        with self.assertLogs(level="WARNING") as logs:
+            self.assertFalse(replay.includes("other"))
+        self.assertTrue(any("other" in line for line in logs.output))
+
+    def test_saved_winner_triton_error_fails_closed(self) -> None:
+        history = self._record()
+
+        class _TritonError(Exception):
+            pass
+
+        class _FailingTuner(_Autotuner):
+            def run(self, n: int, **kwargs):
+                raise _TritonError("compile failed")
+
+        knobs = _knobs()
+        tuner = _FailingTuner(knobs)
+        replay = TuningReplay(history, [], None, False)
+        replay.workload = "case"
+        with (
+            replay.install(_FailingTuner, knobs),
+            self.assertRaises(SelectionUnavailable),
+        ):
+            tuner.run(64)
+        self.assertEqual(tuner.benchmarks, 0)
+
+    def test_retained_alternative_failure_fails_closed(self) -> None:
+        history = self._record()
+        knobs = _knobs()
+        tuner = _Autotuner(knobs)
+        replay = TuningReplay(history, [], None, False)
+        replay.workload = "case"
+        compile_fn = tuner.fn.run
+
+        def _compile(n: int, *, BLOCK: int, warmup: bool):
+            if BLOCK != 32:
+                raise RuntimeError("alternative no longer compiles")
+            return compile_fn(n, BLOCK=BLOCK, warmup=warmup)
+
+        tuner.fn.run = _compile
+        with replay.install(_Autotuner, knobs), self.assertRaises(SelectionUnavailable):
+            tuner.run(64)
+        self.assertEqual(tuner.benchmarks, 0)
+
+    def test_opaque_legacy_winner_does_not_silently_run_a_sweep(self) -> None:
+        artifacts = [
+            {
+                "case": "case",
+                "kernel_name": "_kernel",
+                "extra": {"winner_config": "<Config object>"},
+            }
+        ]
+        knobs = _knobs()
+        tuner = _Autotuner(knobs)
+        replay = TuningReplay({}, artifacts, None, False)
+        replay.workload = "case"
+        with replay.install(_Autotuner, knobs), self.assertRaises(SelectionUnavailable):
+            tuner.run(64)
+        self.assertEqual(tuner.benchmarks, 0)
