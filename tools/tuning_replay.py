@@ -111,6 +111,20 @@ def _legacy_configs(
     return sorted(found, key=lambda item: float(item["latency_ms"])) or None
 
 
+def _config_fingerprint(configs) -> str:
+    """Stable discriminator for one autotuner's candidate space.
+
+    Two autotuners for one kernel can offer different spaces (e.g. the
+    swapped-AB launcher) while sharing the (workload, kernel, key)
+    identity; without this, one's saved record overwrites the other's.
+    This is the same hash ``_run`` already stores as
+    ``candidate_fingerprint`` on new records.
+    """
+    return hashlib.sha256(
+        _canonical(sorted({_canonical(c.all_kwargs()) for c in configs})).encode()
+    ).hexdigest()
+
+
 def read_baseline(root: str, arch: str) -> dict:
     try:
         return json.loads(Path(root, arch, "manifest.json").read_text())
@@ -167,6 +181,7 @@ class TuningReplay:
         self._measured: set[tuple[str, str]] = set()
         self._observed_cases: set[str] = set()
         self._observed_selections: set[str] = set()
+        self._observed_legacy_selections: set[str] = set()
 
     def includes(self, workload: str) -> bool:
         if self.retune or not self.cases or workload in self.cases:
@@ -188,20 +203,98 @@ class TuningReplay:
             if (
                 record.get("workload") in self.cases
                 and key not in self._observed_selections
+                and key not in self._observed_legacy_selections
             ):
                 raise SelectionUnavailable(
                     f"saved kernel no longer dispatched: {record['kernel']}; assess it before using --retune"
                 )
 
-    def _prior(self, key: str, kernel: str) -> dict | None:
+    def _mark_adopted(self, record: dict) -> None:
+        # An adopted record may be keyed in the history under an old
+        # identity; mark those keys observed so require_coverage does
+        # not report the kernel as no longer dispatched.
+        for key, value in self.history.items():
+            if value is record:
+                self._observed_legacy_selections.add(key)
+
+    @staticmethod
+    def _winner_matches(configs, record: dict) -> bool:
+        try:
+            _matching_config(configs, record["config"])
+        except SelectionUnavailable:
+            return False
+        return True
+
+    @staticmethod
+    def _retained_overlaps(record: dict, current: set[str]) -> bool:
+        retained = record.get("configs") or [{"config": record.get("config")}]
+        return any(
+            isinstance(row, dict)
+            and isinstance(row.get("config"), dict)
+            and _canonical(row["config"]) in current
+            for row in retained
+        )
+
+    def _prior(
+        self,
+        key: str,
+        kernel: str,
+        configs,
+        legacy_identity: str | None = None,
+    ) -> dict | None:
         if key in self.history:
             return self.history[key]
-        if any(
-            record.get("workload") == self.workload and record.get("kernel") == kernel
+        # A record stored under the legacy identity, or under a
+        # fingerprint from a candidate list that has since evolved, is
+        # adopted when its saved winner is still offered. Winner match
+        # is the strongest evidence a record belongs to this autotuner:
+        # requiring an exact fingerprint match would orphan every
+        # record whenever a config is added, removed, or pruned from
+        # the candidate list, turning ordinary evolution back into
+        # fail-closed (the drop-alternatives path exists precisely to
+        # handle alternatives that no longer appear).
+        if legacy_identity:
+            record = self.history.get(legacy_identity)
+            if record is not None:
+                try:
+                    _matching_config(configs, record["config"])
+                except SelectionUnavailable:
+                    pass
+                else:
+                    self._mark_adopted(record)
+                    return record
+        same = [
+            record
             for record in self.history.values()
+            if record.get("workload") == self.workload
+            and record.get("kernel") == kernel
+        ]
+        current = {_canonical(c.all_kwargs()) for c in configs}
+        matching = [record for record in same if self._winner_matches(configs, record)]
+        # A saved record whose retained configs still appear in this
+        # space but whose winner is gone is a drifted selection: fail
+        # closed. A record whose retained configs are entirely disjoint
+        # from this space belongs to a different autotuner variant of
+        # the kernel (e.g. swapped-AB), which has no saved selection
+        # here: sweep it (handled by falling through below).
+        if any(
+            self._retained_overlaps(record, current)
+            for record in same
+            if record not in matching
         ):
             raise SelectionUnavailable(
                 f"{kernel}: existing workload has a different tuning key; assess it before using --retune"
+            )
+        # Exactly one saved record for this workload/kernel whose winner
+        # is still offered: adopt it even though it is keyed under a
+        # different fingerprint. Ambiguity fails closed.
+        if len(matching) == 1:
+            self._mark_adopted(matching[0])
+            return matching[0]
+        if len(matching) > 1:
+            raise SelectionUnavailable(
+                f"{kernel}: multiple saved selections match the current "
+                "candidates; assess it before using --retune"
             )
         if self.workload:
             legacy = _legacy_configs(self.artifacts, self.workload, kernel)
@@ -261,28 +354,67 @@ class TuningReplay:
         self.records[key] = record
         return record
 
+    def _drop_superseded_key(
+        self, identity: str, legacy_identity: str, record: dict | None
+    ) -> None:
+        # A record re-stored under the fingerprinted identity supersedes
+        # the key it was adopted from: drop any other key in the ledger
+        # being written back that maps to the same record object, so the
+        # next refresh does not keep adopting (or colliding with) it.
+        # A legacy key mapping to a *different* record (a disjoint
+        # variant's saved selection) is left alone.
+        if record is None:
+            return
+        if legacy_identity != identity and self.records.get(legacy_identity) is record:
+            self.records.pop(legacy_identity, None)
+        for stale in [
+            stale_key
+            for stale_key, value in self.records.items()
+            if value is record and stale_key != identity
+        ]:
+            self.records.pop(stale, None)
+
     def _run(self, original, autotuner, *args, **kwargs):
         if len(autotuner.configs) <= 1 and (self.retune or not self.history):
             return self._launch_winner(original, autotuner, args, kwargs)
         name, cache_key = _identity(autotuner, args, kwargs)
         event_key = (name, _canonical(cache_key))
         kernel = autotuner.base_fn.__name__
-        identity = _canonical([self.workload, name, cache_key])
+        legacy_identity = _canonical([self.workload, name, cache_key])
+        self._observed_legacy_selections.add(legacy_identity)
+        fingerprint = _config_fingerprint(autotuner.configs)
+        identity = _canonical([legacy_identity, fingerprint])
         self._observed_selections.add(identity)
         prior = self._selected.get(identity)
-        if prior is None and not self.retune:
+        collided = False
+        if prior is not None:
+            # The identity (workload, kernel, key) does not distinguish
+            # autotuner variants of one kernel (e.g. the swapped-AB
+            # launcher, which swaps M/N and the row-major flags and can
+            # collide on square, symmetric shapes). A record selected in
+            # this process by a different autotuner is not a saved
+            # selection for this config space: sweep this autotuner
+            # instead of failing closed on a config it never offered.
+            # Saved-history records still go through _prior/_reuse below
+            # and fail closed when they no longer match.
+            try:
+                _matching_config(autotuner.configs, prior["config"])
+            except SelectionUnavailable:
+                collided = True
+                prior = None
+                self._selected.pop(identity, None)
+        if prior is None and not self.retune and not collided:
             if len(autotuner.configs) <= 1 and identity not in self.history:
                 return self._launch_winner(original, autotuner, args, kwargs)
-            prior = self._prior(identity, kernel)
+            prior = self._prior(identity, kernel, autotuner.configs, legacy_identity)
         if prior is not None:
-            return self._reuse(
+            result = self._reuse(
                 original, autotuner, args, kwargs, identity, cache_key, prior
             )
-        fingerprint = hashlib.sha256(
-            _canonical(
-                sorted({_canonical(c.all_kwargs()) for c in autotuner.configs})
-            ).encode()
-        ).hexdigest()
+            self._drop_superseded_key(
+                identity, legacy_identity, self.records.get(identity)
+            )
+            return result
         self._measured.discard(event_key)
         cached = autotuner.cache.pop(cache_key, None)
         cache_results = autotuner.cache_results
@@ -293,6 +425,7 @@ class TuningReplay:
                 autotuner, kernel, identity, event_key in self._measured, fingerprint
             )
             self._selected[identity] = record
+            self._drop_superseded_key(identity, legacy_identity, record)
             return result
         finally:
             autotuner.cache_results = cache_results
@@ -348,6 +481,27 @@ class TuningReplay:
         finally:
             self._restore_cache(autotuner, cache_key, cached)
 
+    @staticmethod
+    def _apply_pre_hook(autotuner, args, kwargs, config) -> None:
+        # Mirror Autotuner.run/_bench: a config's pre_hook mutates the
+        # shared argument objects in full_nargs in place (e.g. a TMA
+        # descriptor's block_shape) before compilation. _compile_other_options
+        # bypasses Autotuner.run, so it must apply the hook itself; the
+        # dict is rebuilt here, but its values are the same argument
+        # objects fn.run will receive, so in-place mutation propagates.
+        # Only the config's hook is applied: the autotuner's own pre_hook
+        # is paired with a post_hook in Autotuner.run, which warmup
+        # compilation has no equivalent for.
+        pre_hook = getattr(config, "pre_hook", None)
+        if not callable(pre_hook):
+            return
+        full_nargs = {
+            **dict(zip(autotuner.arg_names, args)),
+            **kwargs,
+            **config.all_kwargs(),
+        }
+        pre_hook(full_nargs)
+
     def _compile_other_options(self, autotuner, args, kwargs, record: dict) -> None:
         # Compile retained alternatives without running their kernels or timing them.
         # An alternative is not the winner: if it no longer matches any
@@ -362,44 +516,64 @@ class TuningReplay:
         # the ledger, so the next refresh no longer retries it: the
         # record self-heals. The winner itself is never dropped here;
         # its failure still fails closed in ``_reuse``.
+        # Each candidate's pre_hook is applied before its warmup compile
+        # (and the winner's hook is restored in the finally): without it
+        # the shared descriptors still carry the winner's block_shape
+        # and a differently-shaped alternative fails compilation despite
+        # compiling under autotune.
+        winner = None
         kept: list[dict] = []
-        for option in record.get("configs", []):
-            values = option.get("config") if isinstance(option, dict) else None
-            if not isinstance(values, dict):
-                logger.warning(
-                    "Dropping malformed retained alternative for %s (workload %s): %r",
-                    record["kernel"],
-                    self.workload,
-                    option,
-                )
-                continue
-            if values == record["config"]:
+        try:
+            winner = _matching_config(
+                autotuner.configs,
+                record["config"],
+                context=(
+                    f"{record['kernel']} (workload {self.workload}): "
+                    "saved winner configuration"
+                ),
+            )
+            for option in record.get("configs", []):
+                values = option.get("config") if isinstance(option, dict) else None
+                if not isinstance(values, dict):
+                    logger.warning(
+                        "Dropping malformed retained alternative for %s (workload %s): %r",
+                        record["kernel"],
+                        self.workload,
+                        option,
+                    )
+                    continue
+                if values == record["config"]:
+                    kept.append(option)
+                    continue
+                try:
+                    candidate = _matching_config(
+                        autotuner.configs,
+                        values,
+                        context=(
+                            f"{record['kernel']} (workload {self.workload}): "
+                            "retained alternative"
+                        ),
+                    )
+                    self._apply_pre_hook(autotuner, args, kwargs, candidate)
+                    options = {**kwargs, **candidate.all_kwargs()}
+                    compiled = autotuner.fn.run(*args, **{**options, "warmup": True})
+                except Exception as error:  # noqa: BLE001 - drop one dead alternative
+                    logger.warning(
+                        "Dropping retained alternative for %s (workload %s) "
+                        "that no longer matches or compiles: %s: %s",
+                        record["kernel"],
+                        self.workload,
+                        _canonical(values),
+                        error,
+                    )
+                    continue
                 kept.append(option)
-                continue
-            try:
-                candidate = _matching_config(
-                    autotuner.configs,
-                    values,
-                    context=(
-                        f"{record['kernel']} (workload {self.workload}): "
-                        "retained alternative"
-                    ),
-                )
-                options = {**kwargs, **candidate.all_kwargs()}
-                compiled = autotuner.fn.run(*args, **{**options, "warmup": True})
-            except Exception as error:  # noqa: BLE001 - drop one dead alternative
-                logger.warning(
-                    "Dropping retained alternative for %s (workload %s) "
-                    "that no longer matches or compiles: %s: %s",
-                    record["kernel"],
-                    self.workload,
-                    _canonical(values),
-                    error,
-                )
-                continue
-            kept.append(option)
-            self.timings[id(compiled)] = (_canonical(values), option["latency_ms"])
-            self.recompiled[id(compiled)] = (autotuner.fn, args, options)
+                self.timings[id(compiled)] = (_canonical(values), option["latency_ms"])
+                self.recompiled[id(compiled)] = (autotuner.fn, args, options)
+        finally:
+            # Leave the shared args (e.g. descriptors) in the winner's shape.
+            if winner is not None:
+                self._apply_pre_hook(autotuner, args, kwargs, winner)
         if len(kept) != len(record.get("configs", [])):
             record["configs"] = kept
 

@@ -7,6 +7,8 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 
 from triton.benchmarks.tools.tuning_replay import (
+    _canonical,
+    _identity,
     parse_winner_config,
     SelectionUnavailable,
     TuningReplay,
@@ -18,10 +20,9 @@ def _kernel() -> None:
 
 
 class _Config:
-    pre_hook = None
-
-    def __init__(self, block: int) -> None:
+    def __init__(self, block: int, pre_hook=None) -> None:
         self.block = block
+        self.pre_hook = pre_hook
 
     def all_kwargs(self) -> dict[str, int]:
         return {"BLOCK": self.block}
@@ -38,12 +39,15 @@ class _Autotuner:
         self.cache_results = True
         self.configs = [_Config(16), _Config(32), _Config(64)]
         self.warmed = []
+        self.hook_calls: list[int] = []
         self.fn = SimpleNamespace(run=self._compile)
         self.benchmarks = 0
 
     def _compile(self, n: int, *, BLOCK: int, warmup: bool):
         if not warmup:
             raise AssertionError("replay must not launch alternatives")
+        if self.hook_calls and self.hook_calls[-1] != BLOCK:
+            raise AssertionError("warmup compiled with a stale pre_hook shape")
         self.warmed.append(BLOCK)
         return object()
 
@@ -93,6 +97,66 @@ class TuningReplayTest(unittest.TestCase):
         self.assertEqual(tuner.benchmarks, 0)
         self.assertEqual(tuner.warmed, [16, 64])
         self.assertEqual(replay.records, history)
+
+    def test_refresh_applies_candidate_pre_hook_before_warmup(self) -> None:
+        history = self._record()
+        knobs = _knobs()
+        tuner = _Autotuner(knobs)
+        for config in tuner.configs:
+            config.pre_hook = lambda nargs, block=config.block: tuner.hook_calls.append(
+                block
+            )
+        replay = TuningReplay(history, [], "b" * 40, False)
+        replay.workload = "case"
+        with replay.install(_Autotuner, knobs):
+            self.assertEqual(tuner.run(64), {"BLOCK": 32})
+        self.assertEqual(tuner.warmed, [16, 64])
+        # The winner's hook is restored after the alternatives compile.
+        self.assertEqual(tuner.hook_calls[-1], 32)
+
+    def test_in_process_selection_from_other_autotuner_sweeps_this_one(self) -> None:
+        history = self._record()
+        knobs = _knobs()
+        tuner = _Autotuner(knobs)
+        tuner.configs = [_Config(256), _Config(128)]
+        replay = TuningReplay(history, [], "b" * 40, False)
+        replay.workload = "case"
+        with replay.install(_Autotuner, knobs):
+            # History holds a record for the same workload/kernel from
+            # a different candidate space; this variant never offered
+            # it, so it must sweep rather than fail closed.
+            self.assertEqual(tuner.run(64), {"BLOCK": 128})
+        self.assertEqual(tuner.benchmarks, 1)
+
+    def test_pre_fingerprint_record_is_adopted_when_it_matches(self) -> None:
+        records = self._record()
+        record = next(iter(records.values()))
+        knobs = _knobs()
+        tuner = _Autotuner(knobs)
+        name, cache_key = _identity(tuner, (64,), {})
+        legacy_identity = _canonical(["case", name, cache_key])
+        history = {legacy_identity: record}
+        replay = TuningReplay(history, [], "b" * 40, False)
+        replay.workload = "case"
+        with replay.install(_Autotuner, knobs):
+            self.assertEqual(tuner.run(64), {"BLOCK": 32})
+        self.assertEqual(tuner.benchmarks, 0)
+        self.assertEqual(tuner.warmed, [16, 64])
+        # The adopted record is re-stored under the fingerprinted
+        # identity; the superseded legacy key is dropped.
+        self.assertEqual(len(replay.records), 1)
+        self.assertNotIn(legacy_identity, replay.records)
+
+    def test_partial_overlap_record_fails_closed(self) -> None:
+        history = self._record()
+        knobs = _knobs()
+        tuner = _Autotuner(knobs)
+        tuner.configs = [config for config in tuner.configs if config.block != 32]
+        replay = TuningReplay(history, [], None, False)
+        replay.workload = "case"
+        with replay.install(_Autotuner, knobs), self.assertRaises(SelectionUnavailable):
+            tuner.run(64)
+        self.assertEqual(tuner.benchmarks, 0)
 
     def test_explicit_retune_ignores_cache_and_stamps_actual_sweep(self) -> None:
         history = self._record()
