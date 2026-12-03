@@ -125,7 +125,7 @@ class PruneTreeTest(unittest.TestCase):
             cdir = os.path.join(tmp, "gfx950", "tlx_ops", "mm", "case_1_2_")
             os.makedirs(cdir)
             files = {
-                "ttir": ("kernel.ttir", _MLIR),
+                "ttgir": ("kernel.ttgir", _MLIR),
                 "llir": ("kernel.llir", _LLIR),
                 "amdgcn": ("kernel.amdgcn", _AMDGCN),
             }

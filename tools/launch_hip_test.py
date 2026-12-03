@@ -511,7 +511,6 @@ class WriteCaseTest(unittest.TestCase):
         expected = {
             "llir": ";",
             "ttgir": "//",
-            "ttir": "//",
             "amdgcn": ";",
             "ptx": "//",
         }
@@ -526,7 +525,6 @@ class WriteCaseTest(unittest.TestCase):
         asm = {
             "llir": "; ModuleID = 'k'\n",
             "ttgir": "module {\n}\n",
-            "ttir": "module {\n}\n",
             "amdgcn": "\t.text\n",
             "ptx": "\t.version 8.0\n",
         }

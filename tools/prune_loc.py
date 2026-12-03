@@ -2,7 +2,7 @@
 
 """Prune all location (loc/debug) info from exported benchmark artifacts.
 
-Exported ``kernel.ttir``/``kernel.ttgir`` carry MLIR ``#loc`` definitions
+Exported ``kernel.ttgir`` carries MLIR ``#loc`` definitions
 with absolute buck-out paths, ``kernel.llir`` carries ``!dbg``/``!DI*``
 metadata, and ``kernel.amdgcn`` carries ``.file``/``.loc`` directives. None
 of it affects codegen (the LLIR round-trip consumes instructions, not debug
@@ -28,7 +28,6 @@ import re
 import sys
 
 STAGE_FILES = {
-    "ttir": "kernel.ttir",
     "ttgir": "kernel.ttgir",
     "llir": "kernel.llir",
     "amdgcn": "kernel.amdgcn",
@@ -73,7 +72,7 @@ def _strip_loc_calls(line: str) -> str:
 
 
 def strip_mlir(text: str) -> str:
-    """Strip MLIR loc definitions and attachments (ttir/ttgir)."""
+    """Strip MLIR loc definitions and attachments (ttgir)."""
     lines = []
     for line in text.splitlines():
         if _LOC_DEF_RE.match(line):
@@ -148,7 +147,7 @@ def strip_ptx(text: str) -> str:
 
 def strip_text(filename: str, text: str) -> str:
     """Strip loc info for one artifact filename (unchanged if unknown)."""
-    if filename in ("kernel.ttir", "kernel.ttgir"):
+    if filename == "kernel.ttgir":
         return strip_mlir(text)
     if filename == "kernel.llir":
         return strip_llir(text)

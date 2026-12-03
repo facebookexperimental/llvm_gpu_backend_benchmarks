@@ -51,7 +51,7 @@ define amdgpu_kernel void @k(ptr %a) {
 
 _DIRTY_LLIR = _CLEAN_LLIR + '!1 = !DIFile(filename: "gfx942.py", directory: "/tmp")\n'
 
-_CLEAN_TTIR = f"""\
+_CLEAN_TTGIR = f"""\
 // {_TOKEN} by triton.benchmarks.tools.capture; do not edit.
 module {{
   tt.func public @k(%a: !tt.ptr<i64>) {{
@@ -70,8 +70,7 @@ def _write_case(root: str, llir: str = _CLEAN_LLIR) -> str:
     cdir = os.path.join(root, "gfx942", "tlx_ops", "mm", "case1")
     os.makedirs(cdir)
     files = {
-        "kernel.ttir": _CLEAN_TTIR,
-        "kernel.ttgir": _CLEAN_TTIR,
+        "kernel.ttgir": _CLEAN_TTGIR,
         "kernel.llir": llir,
         "kernel.amdgcn": f"; {_TOKEN} by triton.benchmarks.tools.capture\n\t.text\n\ts_mov_b32 s0, 0\n",
     }
@@ -82,9 +81,7 @@ def _write_case(root: str, llir: str = _CLEAN_LLIR) -> str:
         "case": "case1",
         "files": {
             stage: {"file": name, "sha256": _sha(text)}
-            for stage, (name, text) in zip(
-                ("ttir", "ttgir", "llir", "amdgcn"), files.items()
-            )
+            for stage, (name, text) in zip(("ttgir", "llir", "amdgcn"), files.items())
         },
     }
     for name, text in files.items():
@@ -132,9 +129,9 @@ class GateTest(unittest.TestCase):
             self.assertEqual(main(args), 0)
 
     def test_loc_detection(self) -> None:
-        self.assertEqual(find_loc_problems("kernel.ttir", _CLEAN_TTIR), [])
-        dirty_mlir = _CLEAN_TTIR + "#loc = loc(/tmp/x.py:1:1)\n"
-        self.assertTrue(find_loc_problems("kernel.ttir", dirty_mlir))
+        self.assertEqual(find_loc_problems("kernel.ttgir", _CLEAN_TTGIR), [])
+        dirty_mlir = _CLEAN_TTGIR + "#loc = loc(/tmp/x.py:1:1)\n"
+        self.assertTrue(find_loc_problems("kernel.ttgir", dirty_mlir))
         self.assertEqual(find_loc_problems("kernel.llir", _CLEAN_LLIR), [])
         self.assertTrue(find_loc_problems("kernel.llir", _DIRTY_LLIR))
         self.assertEqual(
