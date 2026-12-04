@@ -2,6 +2,9 @@
 #blocked = #ttg.blocked<{sizePerThread = [8, 1], threadsPerWarp = [16, 4], warpsPerCTA = [1, 4], order = [0, 1]}>
 #blocked1 = #ttg.blocked<{sizePerThread = [1, 8], threadsPerWarp = [4, 16], warpsPerCTA = [4, 1], order = [1, 0]}>
 #mma = #ttg.amd_mfma<{version = 3, warpsPerCTA = [2, 2], instrShape = [16, 16, 16], isTransposed = true}>
+#shared = #ttg.swizzled_shared<{vec = 4, perPhase = 1, maxPhase = 16, order = [1, 0]}>
+#shared1 = #ttg.swizzled_shared<{vec = 4, perPhase = 1, maxPhase = 16, order = [0, 1]}>
+#smem = #ttg.shared_memory
 module attributes {"ttg.cluster-dim-x" = 1 : i32, "ttg.cluster-dim-y" = 1 : i32, "ttg.cluster-dim-z" = 1 : i32, "ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "hip:gfx942", "ttg.threads-per-warp" = 64 : i32} {
   tt.func public @matmul_kernel_gfx942(%a_ptr: !tt.ptr<f16> {tt.divisibility = 16 : i32, tt.pointer_range = 32 : i32}, %b_ptr: !tt.ptr<f16> {tt.divisibility = 16 : i32, tt.pointer_range = 32 : i32}, %bias_ptr: !tt.ptr<f16> {tt.divisibility = 16 : i32, tt.pointer_range = 32 : i32}, %c_ptr: !tt.ptr<f16> {tt.divisibility = 16 : i32, tt.pointer_range = 32 : i32}) attributes {noinline = false} {
     %cst = arith.constant dense<192> : tensor<64x1xi32, #mma>
@@ -32,13 +35,13 @@ module attributes {"ttg.cluster-dim-x" = 1 : i32, "ttg.cluster-dim-y" = 1 : i32,
     %1 = scf.if %0 -> (i32) {
       %xcd = arith.remsi %pid, %c8_i32 : i32
       %local_pid = arith.divsi %pid, %c8_i32 : i32
-      %pid_61 = arith.divsi %local_pid, %c8_i32 : i32
-      %pid_62 = arith.muli %pid_61, %c64_i32 : i32
-      %pid_63 = arith.muli %xcd, %c8_i32 : i32
-      %pid_64 = arith.addi %pid_62, %pid_63 : i32
-      %pid_65 = arith.remsi %local_pid, %c8_i32 : i32
-      %pid_66 = arith.addi %pid_64, %pid_65 : i32
-      scf.yield %pid_66 : i32
+      %pid_65 = arith.divsi %local_pid, %c8_i32 : i32
+      %pid_66 = arith.muli %pid_65, %c64_i32 : i32
+      %pid_67 = arith.muli %xcd, %c8_i32 : i32
+      %pid_68 = arith.addi %pid_66, %pid_67 : i32
+      %pid_69 = arith.remsi %local_pid, %c8_i32 : i32
+      %pid_70 = arith.addi %pid_68, %pid_69 : i32
+      scf.yield %pid_70 : i32
     } else {
       scf.yield %pid : i32
     }
@@ -85,29 +88,33 @@ module attributes {"ttg.cluster-dim-x" = 1 : i32, "ttg.cluster-dim-y" = 1 : i32,
     %b_37 = tt.broadcast %b_36 : tensor<1x32xi32, #blocked> -> tensor<128x32xi32, #blocked>
     %b_38 = arith.addi %b_34, %b_37 : tensor<128x32xi32, #blocked>
     %b_39 = amdg.buffer_load %b_ptr[%b_38] {contiguity = 8 : i32} : !tt.ptr<f16> -> tensor<128x32xf16, #blocked>
-    %a_40 = ttg.convert_layout %a_32 : tensor<64x128xf16, #blocked1> -> tensor<64x128xf16, #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 4}>>
-    %b_41 = ttg.convert_layout %b_39 : tensor<128x32xf16, #blocked> -> tensor<128x32xf16, #ttg.dot_op<{opIdx = 1, parent = #mma, kWidth = 4}>>
-    %acc_42 = tt.dot %a_40, %b_41, %acc : tensor<64x128xf16, #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 4}>> * tensor<128x32xf16, #ttg.dot_op<{opIdx = 1, parent = #mma, kWidth = 4}>> -> tensor<64x32xf32, #mma>
-    %tail_43 = arith.cmpi slt, %offs_k, %tail : tensor<128xi32, #ttg.slice<{dim = 0, parent = #blocked1}>>
-    %tail_44 = arith.cmpi slt, %offs_k_25, %tail_4 : tensor<128xi32, #ttg.slice<{dim = 1, parent = #blocked}>>
-    %a_45 = tt.expand_dims %tail_43 {axis = 0 : i32} : tensor<128xi1, #ttg.slice<{dim = 0, parent = #blocked1}>> -> tensor<1x128xi1, #blocked1>
-    %a_46 = arith.addi %a_31, %a : tensor<64x128xi32, #blocked1>
-    %a_47 = tt.broadcast %a_45 : tensor<1x128xi1, #blocked1> -> tensor<64x128xi1, #blocked1>
-    %a_48 = amdg.buffer_load %a_ptr[%a_46], %a_47, %a_3 {contiguity = 8 : i32} : !tt.ptr<f16> -> tensor<64x128xf16, #blocked1>
-    %b_49 = tt.expand_dims %tail_44 {axis = 1 : i32} : tensor<128xi1, #ttg.slice<{dim = 1, parent = #blocked}>> -> tensor<128x1xi1, #blocked>
-    %b_50 = arith.addi %b_38, %b : tensor<128x32xi32, #blocked>
-    %b_51 = tt.broadcast %b_49 : tensor<128x1xi1, #blocked> -> tensor<128x32xi1, #blocked>
-    %b_52 = amdg.buffer_load %b_ptr[%b_50], %b_51, %b_2 {contiguity = 8 : i32} : !tt.ptr<f16> -> tensor<128x32xf16, #blocked>
-    %a_53 = ttg.convert_layout %a_48 : tensor<64x128xf16, #blocked1> -> tensor<64x128xf16, #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 4}>>
-    %b_54 = ttg.convert_layout %b_52 : tensor<128x32xf16, #blocked> -> tensor<128x32xf16, #ttg.dot_op<{opIdx = 1, parent = #mma, kWidth = 4}>>
-    %acc_55 = tt.dot %a_53, %b_54, %acc_42 : tensor<64x128xf16, #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 4}>> * tensor<128x32xf16, #ttg.dot_op<{opIdx = 1, parent = #mma, kWidth = 4}>> -> tensor<64x32xf32, #mma>
+    %a_40 = ttg.local_alloc %a_32 : (tensor<64x128xf16, #blocked1>) -> !ttg.memdesc<64x128xf16, #shared, #smem>
+    %a_41 = ttg.local_load %a_40 : !ttg.memdesc<64x128xf16, #shared, #smem> -> tensor<64x128xf16, #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 4}>>
+    %b_42 = ttg.local_alloc %b_39 : (tensor<128x32xf16, #blocked>) -> !ttg.memdesc<128x32xf16, #shared1, #smem>
+    %b_43 = ttg.local_load %b_42 : !ttg.memdesc<128x32xf16, #shared1, #smem> -> tensor<128x32xf16, #ttg.dot_op<{opIdx = 1, parent = #mma, kWidth = 4}>>
+    %acc_44 = tt.dot %a_41, %b_43, %acc : tensor<64x128xf16, #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 4}>> * tensor<128x32xf16, #ttg.dot_op<{opIdx = 1, parent = #mma, kWidth = 4}>> -> tensor<64x32xf32, #mma>
+    %tail_45 = arith.cmpi slt, %offs_k, %tail : tensor<128xi32, #ttg.slice<{dim = 0, parent = #blocked1}>>
+    %tail_46 = arith.cmpi slt, %offs_k_25, %tail_4 : tensor<128xi32, #ttg.slice<{dim = 1, parent = #blocked}>>
+    %a_47 = tt.expand_dims %tail_45 {axis = 0 : i32} : tensor<128xi1, #ttg.slice<{dim = 0, parent = #blocked1}>> -> tensor<1x128xi1, #blocked1>
+    %a_48 = arith.addi %a_31, %a : tensor<64x128xi32, #blocked1>
+    %a_49 = tt.broadcast %a_47 : tensor<1x128xi1, #blocked1> -> tensor<64x128xi1, #blocked1>
+    %a_50 = amdg.buffer_load %a_ptr[%a_48], %a_49, %a_3 {contiguity = 8 : i32} : !tt.ptr<f16> -> tensor<64x128xf16, #blocked1>
+    %b_51 = tt.expand_dims %tail_46 {axis = 1 : i32} : tensor<128xi1, #ttg.slice<{dim = 1, parent = #blocked}>> -> tensor<128x1xi1, #blocked>
+    %b_52 = arith.addi %b_38, %b : tensor<128x32xi32, #blocked>
+    %b_53 = tt.broadcast %b_51 : tensor<128x1xi1, #blocked> -> tensor<128x32xi1, #blocked>
+    %b_54 = amdg.buffer_load %b_ptr[%b_52], %b_53, %b_2 {contiguity = 8 : i32} : !tt.ptr<f16> -> tensor<128x32xf16, #blocked>
+    %a_55 = ttg.local_alloc %a_50 : (tensor<64x128xf16, #blocked1>) -> !ttg.memdesc<64x128xf16, #shared, #smem>
+    %a_56 = ttg.local_load %a_55 : !ttg.memdesc<64x128xf16, #shared, #smem> -> tensor<64x128xf16, #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 4}>>
+    %b_57 = ttg.local_alloc %b_54 : (tensor<128x32xf16, #blocked>) -> !ttg.memdesc<128x32xf16, #shared1, #smem>
+    %b_58 = ttg.local_load %b_57 : !ttg.memdesc<128x32xf16, #shared1, #smem> -> tensor<128x32xf16, #ttg.dot_op<{opIdx = 1, parent = #mma, kWidth = 4}>>
+    %acc_59 = tt.dot %a_56, %b_58, %acc_44 : tensor<64x128xf16, #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 4}>> * tensor<128x32xf16, #ttg.dot_op<{opIdx = 1, parent = #mma, kWidth = 4}>> -> tensor<64x32xf32, #mma>
     %idx_m = tt.expand_dims %offs_m_15 {axis = 1 : i32} : tensor<64xi32, #ttg.slice<{dim = 1, parent = #mma}>> -> tensor<64x1xi32, #mma>
     %idx_n = tt.expand_dims %offs_n_23 {axis = 0 : i32} : tensor<32xi32, #ttg.slice<{dim = 0, parent = #mma}>> -> tensor<1x32xi32, #mma>
-    %mask_56 = arith.cmpi slt, %idx_m, %mask : tensor<64x1xi32, #mma>
-    %mask_57 = arith.cmpi slt, %idx_n, %cst_5 : tensor<1x32xi32, #mma>
-    %mask_58 = tt.broadcast %mask_56 : tensor<64x1xi1, #mma> -> tensor<64x32xi1, #mma>
-    %mask_59 = tt.broadcast %mask_57 : tensor<1x32xi1, #mma> -> tensor<64x32xi1, #mma>
-    %mask_60 = arith.andi %mask_58, %mask_59 : tensor<64x32xi1, #mma>
+    %mask_60 = arith.cmpi slt, %idx_m, %mask : tensor<64x1xi32, #mma>
+    %mask_61 = arith.cmpi slt, %idx_n, %cst_5 : tensor<1x32xi32, #mma>
+    %mask_62 = tt.broadcast %mask_60 : tensor<64x1xi1, #mma> -> tensor<64x32xi1, #mma>
+    %mask_63 = tt.broadcast %mask_61 : tensor<1x32xi1, #mma> -> tensor<64x32xi1, #mma>
+    %mask_64 = arith.andi %mask_62, %mask_63 : tensor<64x32xi1, #mma>
     %4 = tt.expand_dims %offs_m_11 {axis = 1 : i32} : tensor<64xi32, #ttg.slice<{dim = 1, parent = #mma}>> -> tensor<64x1xi32, #mma>
     %5 = arith.muli %pid_m_7, %c12288_i32 : i32
     %6 = arith.muli %4, %cst : tensor<64x1xi32, #mma>
@@ -118,8 +125,8 @@ module attributes {"ttg.cluster-dim-x" = 1 : i32, "ttg.cluster-dim-y" = 1 : i32,
     %11 = arith.addi %7, %9 : tensor<64x32xi32, #mma>
     %12 = tt.splat %10 : i32 -> tensor<64x32xi32, #mma>
     %13 = arith.addi %12, %11 : tensor<64x32xi32, #mma>
-    %14 = arith.truncf %acc_55 : tensor<64x32xf32, #mma> to tensor<64x32xf16, #mma>
-    amdg.buffer_store %14, %c_ptr[%13], %mask_60 {contiguity = 4 : i32} : !tt.ptr<f16> -> tensor<64x32xf16, #mma>
+    %14 = arith.truncf %acc_59 : tensor<64x32xf32, #mma> to tensor<64x32xf16, #mma>
+    amdg.buffer_store %14, %c_ptr[%13], %mask_64 {contiguity = 4 : i32} : !tt.ptr<f16> -> tensor<64x32xf16, #mma>
     tt.return
   }
 }
