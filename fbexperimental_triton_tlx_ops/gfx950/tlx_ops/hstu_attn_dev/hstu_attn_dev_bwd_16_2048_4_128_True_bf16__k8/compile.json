@@ -3,10 +3,10 @@
   "case": "hstu_attn_dev_bwd_16_2048_4_128_True_bf16__k8",
   "compile": {
     "backend": "str",
-    "name": "_tlx_gfx950_ragged_hstu_attn_fwd",
+    "name": "_tlx_gfx950_ragged_hstu_attn_bwd",
     "num_ctas": 1,
-    "num_stages": 1,
-    "num_warps": 4,
+    "num_stages": 2,
+    "num_warps": 8,
     "stages_present": [
       "amdgcn",
       "hsaco",
@@ -20,31 +20,31 @@
     "target_arch": "gfx950"
   },
   "extra": {
-    "launch": "_tlx_gfx950_ragged_hstu_attn_fwd",
+    "launch": "_tlx_gfx950_ragged_hstu_attn_bwd",
     "masking": "causal",
     "selection": {
       "candidates_kept": 0,
       "candidates_seen": 0
     },
     "strategy": "unknown",
-    "winner_config": "{\"BLOCK_M\":64,\"BLOCK_N\":32,\"kpack\":1,\"matrix_instr_nonkdim\":16,\"multicast\":false,\"num_ctas\":1,\"num_stages\":1,\"num_warps\":4,\"waves_per_eu\":0}"
+    "winner_config": "{\"BLOCK_M\":32,\"BLOCK_N\":64,\"UNROLL\":1,\"kpack\":1,\"matrix_instr_nonkdim\":16,\"multicast\":false,\"num_ctas\":1,\"num_stages\":2,\"num_warps\":8,\"waves_per_eu\":1}"
   },
   "files": {
     "amdgcn": {
       "file": "kernel.amdgcn",
-      "sha256": "d8c71c68018a7b2ccab35dece2b68336927534c1cfe459a8d19cd7b5e03fd452"
+      "sha256": "458e092e201cd2a1d30ff3949fe51c57900bcac7acd1c3aaa0a5ce8e369c57b5"
     },
     "llir": {
       "file": "kernel.llir",
-      "sha256": "9b2a493c8f8cfed734d6c961d88f8dc294fdd8815250a8d085ba5de81824ad27"
+      "sha256": "7c0ad448bae86a4f94aa5f24d8ab0f7ed20325a3e8a92fa94e8a9a328132f76d"
     },
     "ttgir": {
       "file": "kernel.ttgir",
-      "sha256": "62a61382f11c49d814f39124cc3b513eadad27460ca96c1a8ba94b9a790a0242"
+      "sha256": "a638101255690c465dfbb7014bb754b814942b258058621b1edf5e2f617a092c"
     },
     "ttir": {
       "file": "kernel.ttir",
-      "sha256": "4ccb5dc9bf535bee7196aba7327815e7a839358793fa00bfa3ef7df2e97cdf3a"
+      "sha256": "5c6f3f6ad975a9c8302e84a9d081a68a2d3f5025f2e41377bad2ad4dc77473e1"
     }
   },
   "input_spec": {
@@ -57,9 +57,9 @@
     "max_seq_len": 2048,
     "space": "full"
   },
-  "kernel_name": "_tlx_gfx950_ragged_hstu_attn_fwd",
+  "kernel_name": "_tlx_gfx950_ragged_hstu_attn_bwd",
   "latency_kind": "autotune_median",
-  "latency_ms": 0.17308099567890167,
+  "latency_ms": 2.1824779510498047,
   "launch": {
     "args": [
       {
@@ -136,7 +136,99 @@
         "name": "Out",
         "role": "unknown",
         "shape": [
-          16777216
+          1
+        ],
+        "stride": [
+          1
+        ]
+      },
+      {
+        "dtype": "bfloat16",
+        "kind": "tensor",
+        "name": "DOut",
+        "role": "unknown",
+        "shape": [
+          32768,
+          4,
+          128
+        ],
+        "stride": [
+          512,
+          128,
+          1
+        ]
+      },
+      {
+        "dtype": "bfloat16",
+        "kind": "tensor",
+        "name": "DQ",
+        "role": "unknown",
+        "shape": [
+          32768,
+          4,
+          128
+        ],
+        "stride": [
+          512,
+          128,
+          1
+        ]
+      },
+      {
+        "dtype": "bfloat16",
+        "kind": "tensor",
+        "name": "DQ_ACC",
+        "role": "unknown",
+        "shape": [
+          32768,
+          4,
+          128
+        ],
+        "stride": [
+          512,
+          128,
+          1
+        ]
+      },
+      {
+        "dtype": "bfloat16",
+        "kind": "tensor",
+        "name": "DK",
+        "role": "unknown",
+        "shape": [
+          32768,
+          4,
+          128
+        ],
+        "stride": [
+          512,
+          128,
+          1
+        ]
+      },
+      {
+        "dtype": "bfloat16",
+        "kind": "tensor",
+        "name": "DV",
+        "role": "unknown",
+        "shape": [
+          32768,
+          4,
+          128
+        ],
+        "stride": [
+          512,
+          128,
+          1
+        ]
+      },
+      {
+        "dtype": "float32",
+        "kind": "tensor",
+        "name": "M",
+        "role": "unknown",
+        "shape": [
+          1
         ],
         "stride": [
           1
@@ -145,7 +237,7 @@
       {
         "dtype": "float32",
         "kind": "tensor",
-        "name": "M_buffer",
+        "name": "Delta",
         "role": "unknown",
         "shape": [
           1
@@ -187,12 +279,82 @@
       {
         "kind": "int",
         "name": "stride_om",
+        "value": 0
+      },
+      {
+        "kind": "int",
+        "name": "stride_oh",
+        "value": 0
+      },
+      {
+        "kind": "int",
+        "name": "stride_dom",
         "value": 512
+      },
+      {
+        "kind": "int",
+        "name": "stride_doh",
+        "value": 128
+      },
+      {
+        "kind": "int",
+        "name": "stride_dqm",
+        "value": 512
+      },
+      {
+        "kind": "int",
+        "name": "stride_dqh",
+        "value": 128
+      },
+      {
+        "kind": "int",
+        "name": "stride_dkn",
+        "value": 512
+      },
+      {
+        "kind": "int",
+        "name": "stride_dkh",
+        "value": 128
+      },
+      {
+        "kind": "int",
+        "name": "stride_dvn",
+        "value": 512
+      },
+      {
+        "kind": "int",
+        "name": "stride_dvh",
+        "value": 128
+      },
+      {
+        "kind": "int",
+        "name": "stride_mm",
+        "value": 0
       },
       {
         "kind": "float",
         "name": "alpha",
         "value": 0.0078125
+      },
+      {
+        "kind": "int",
+        "name": "contextual_seq_len",
+        "value": 0
+      },
+      {
+        "kind": "int",
+        "name": "max_attn_len",
+        "value": 0
+      },
+      {
+        "kind": "int",
+        "name": "full_attn_size",
+        "value": 0
+      },
+      {
+        "kind": "int",
+        "name": "PADDED_L",
+        "value": 32768
       },
       {
         "kind": "int",
@@ -228,56 +390,42 @@
         "kind": "int",
         "name": "DimV",
         "value": 128
-      },
-      {
-        "kind": "int",
-        "name": "contextual_seq_len",
-        "value": 0
-      },
-      {
-        "kind": "int",
-        "name": "max_attn_len",
-        "value": 0
-      },
-      {
-        "kind": "int",
-        "name": "full_attn_size",
-        "value": 0
-      },
-      {
-        "kind": "int",
-        "name": "num_softmax_heads",
-        "value": 0
       }
     ],
     "block": {
       "global_scratch_size": 0,
       "num_ctas": 1,
-      "num_warps": 4,
+      "num_warps": 8,
       "profile_scratch_size": 0,
-      "shared": 16832
+      "shared": 33664
     },
     "constexprs": {
       "ALLOW_TF32": false,
       "BLOCK_D_Q": 128,
       "BLOCK_D_V": 128,
-      "BLOCK_M": 64,
-      "BLOCK_N": 32,
+      "BLOCK_M": 32,
+      "BLOCK_N": 64,
+      "ENABLE_BUFFER_OPS_ASSUMES": true,
       "HAS_CONTEXTUAL_SEQ_LEN": false,
       "HAS_FULL_ATTN_SIZE": false,
       "HAS_MAX_ATTN_LEN": false,
       "HAS_MAX_POS_IND": false,
       "HAS_MULTIPLE_TARGETS": false,
+      "HAS_SORT_BY_LENGTH_INDICES": false,
+      "KV_PARALLEL": false,
+      "NATIVE_MFMA_DQ_WARPS": 0,
+      "UNROLL": 1,
       "USE_POS_BIAS": false,
-      "USE_TIME_BIAS": false
+      "USE_TIME_BIAS": false,
+      "num_softmax_heads": 0
     },
     "device": "cuda:0",
     "grid": [
-      32,
       64,
+      1,
       1
     ],
-    "grid_repr": "<function tlx_gfx950_ragged_attention_fwd.<locals>.<lambda> at 0x7efa7333c880>"
+    "grid_repr": "<function tlx_gfx950_ragged_attention_bwd.<locals>.<lambda> at 0x7f15b2640b40>"
   },
   "manifest_version": 1,
   "provenance": {
