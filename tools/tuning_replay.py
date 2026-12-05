@@ -16,15 +16,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
+from triton.benchmarks.tools.export_status import SelectionUnavailable
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 
 logger: logging.Logger = logging.getLogger(__name__)
-
-
-class SelectionUnavailable(RuntimeError):
-    """An existing workload has a selection that cannot be safely replayed."""
 
 
 def _canonical(value) -> str:
