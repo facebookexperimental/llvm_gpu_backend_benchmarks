@@ -40,7 +40,7 @@ _PTX_KERNEL_RE = re.compile(r"define ptx_kernel void @([a-zA-Z_][a-zA-Z0-9_]*)")
 # token and get classified as generated itself.
 _GENERATED_TOKEN = "@" + "generated"
 _KERNEL_FILES = (
-    "kernel.ttgir",
+    "kernel.ttir",
     "kernel.llir",
     "kernel.amdgcn",
     "kernel.ptx",
@@ -68,7 +68,7 @@ def check_benchmark_only(files: list[str], arch: str, scope: str = "") -> list[s
 
 
 def _mlir_loc_problems(filename: str, text: str) -> list[str]:
-    """MLIR loc definitions and attachments in ttgir."""
+    """MLIR loc definitions and attachments in ttir."""
     problems = []
     for i, line in enumerate(text.splitlines(), 1):
         if _LOC_DEF_RE.match(line):
@@ -125,7 +125,7 @@ def find_generated_problems(filename: str, text: str) -> list[str]:
 
 def find_loc_problems(filename: str, text: str) -> list[str]:
     """Return loc/debug remnants in one artifact (empty when clean)."""
-    if filename == "kernel.ttgir":
+    if filename == "kernel.ttir":
         return _mlir_loc_problems(filename, text)
     if filename == "kernel.llir":
         return _llir_loc_problems(filename, text)

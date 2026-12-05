@@ -510,7 +510,7 @@ class WriteCaseTest(unittest.TestCase):
         token = "@" + "generated"
         expected = {
             "llir": ";",
-            "ttgir": "//",
+            "ttir": "//",
             "amdgcn": ";",
             "ptx": "//",
         }
@@ -524,6 +524,8 @@ class WriteCaseTest(unittest.TestCase):
         token = "@" + "generated"
         asm = {
             "llir": "; ModuleID = 'k'\n",
+            # ttgir is still produced by the compiler at runtime but is no
+            # longer exported: it must not yield a file or a files entry.
             "ttgir": "module {\n}\n",
             "amdgcn": "\t.text\n",
             "ptx": "\t.version 8.0\n",
@@ -533,7 +535,12 @@ class WriteCaseTest(unittest.TestCase):
             entry = write_case(
                 tmp, kernel, target="t", case="c", arch="gfx950", source="s"
             )
+            self.assertNotIn("ttgir", entry["files"])
+            self.assertFalse(os.path.exists(os.path.join(tmp, "kernel.ttgir")))
+            self.assertNotIn("ttgir", entry["compile"]["stages_present"])
             for stage, original in asm.items():
+                if stage == "ttgir":
+                    continue
                 with open(os.path.join(tmp, f"kernel.{stage}")) as f:
                     text = f.read()
                 self.assertIn(token, text)

@@ -9,8 +9,8 @@ or triton, so host-side tooling can reuse the naming/manifest helpers)::
 
 How capture works: every kernel compiled through Triton Beta ends up as a
 ``CompiledKernel`` with an ``asm`` dict. The LLVM stage input is exactly
-``asm["llir"]`` -- that string is the artifact we export, plus ``ttgir``
-(translator input) and the backend reference output (``amdgcn``
+``asm["llir"]`` -- that string is the artifact we export, plus ``ttir``
+and the backend reference output (``amdgcn``
 on AMD via ``HIPBackend.make_amdgcn``, ``ptx`` on NVIDIA via
 ``CUDABackend.make_ptx``) for provenance. Four hooks cover every
 launch path:
@@ -49,7 +49,7 @@ MANIFEST_VERSION = 1
 # Stage preference order: llir is the deliverable, the rest is provenance.
 # amdgcn is the AMD reference output, ptx the NVIDIA one; each backend only
 # produces its own, so cases carry exactly one of them.
-STAGES = ("llir", "ttgir", "amdgcn", "ptx")
+STAGES = ("llir", "ttir", "amdgcn", "ptx")
 
 # Phabricator treats a file as generated when its content carries this
 # token. Assemble it from pieces so this hand-written file does not carry
@@ -57,7 +57,7 @@ STAGES = ("llir", "ttgir", "amdgcn", "ptx")
 GENERATED_TOKEN = "@" + "generated"
 _COMMENT_PREFIX = {
     "llir": ";",
-    "ttgir": "//",
+    "ttir": "//",
     "amdgcn": ";",
     "ptx": "//",
 }
@@ -569,6 +569,11 @@ def write_case(
                 f.write(text)
             files[stage] = {"file": fname, "sha256": sha256_text(text)}
     desc = describe_compiled(kernel)
+    # stages_present mirrors what was exported (files above), not every
+    # stage the compiler produced: asm still carries ttgir at runtime (used
+    # e.g. by the torchtlx kernel filter in export_tlx_ops), but the file
+    # is no longer written.
+    desc["stages_present"] = sorted(files.keys())
     entry = {
         "manifest_version": MANIFEST_VERSION,
         "arch": arch,
