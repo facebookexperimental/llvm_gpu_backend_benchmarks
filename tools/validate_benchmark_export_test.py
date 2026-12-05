@@ -70,9 +70,7 @@ def _write_case(root: str, llir: str = _CLEAN_LLIR) -> str:
     cdir = os.path.join(root, "gfx942", "tlx_ops", "mm", "case1")
     os.makedirs(cdir)
     files = {
-        "kernel.ttir": _CLEAN_TTIR,
         "kernel.llir": llir,
-        "kernel.amdgcn": f"; {_TOKEN} by triton.benchmarks.tools.capture\n\t.text\n\ts_mov_b32 s0, 0\n",
     }
     compile_info = {
         "arch": "gfx942",
@@ -81,7 +79,7 @@ def _write_case(root: str, llir: str = _CLEAN_LLIR) -> str:
         "case": "case1",
         "files": {
             stage: {"file": name, "sha256": _sha(text)}
-            for stage, (name, text) in zip(("ttir", "llir", "amdgcn"), files.items())
+            for stage, (name, text) in zip(("llir",), files.items())
         },
     }
     for name, text in files.items():
@@ -129,16 +127,10 @@ class GateTest(unittest.TestCase):
             self.assertEqual(main(args), 0)
 
     def test_loc_detection(self) -> None:
-        self.assertEqual(find_loc_problems("kernel.ttir", _CLEAN_TTIR), [])
-        dirty_mlir = _CLEAN_TTIR + "#loc = loc(/tmp/x.py:1:1)\n"
-        self.assertTrue(find_loc_problems("kernel.ttir", dirty_mlir))
         self.assertEqual(find_loc_problems("kernel.llir", _CLEAN_LLIR), [])
         self.assertTrue(find_loc_problems("kernel.llir", _DIRTY_LLIR))
-        self.assertEqual(
-            find_loc_problems("kernel.amdgcn", "\t.text\n\ts_mov_b32 s0, 0\n"), []
-        )
-        dirty_asm = '\t.file\t1 "/tmp/x.py"\n\t.text\n'
-        self.assertTrue(find_loc_problems("kernel.amdgcn", dirty_asm))
+        # Non-LLIR stage names are not validated (never stored).
+        self.assertEqual(find_loc_problems("kernel.ttir", _CLEAN_TTIR), [])
 
     def test_llir_structure(self) -> None:
         self.assertEqual(check_llir_structure(_CLEAN_LLIR), [])

@@ -424,6 +424,7 @@ class RecordTest(unittest.TestCase):
             jit_fn, [out, inp, 8], {"grid": (4, 1, 1)}, kernel, pre_hashes=pre
         )
         self.assertEqual(desc["grid"], [4, 1, 1])
+        self.assertNotIn("grid_repr", desc)
         self.assertEqual(desc["block"]["num_warps"], 4)
         roles = {a["name"]: a["role"] for a in desc["args"] if a["kind"] == "tensor"}
         self.assertEqual(roles, {"o": "out", "i": "in"})
@@ -506,47 +507,35 @@ class WriteCaseTest(unittest.TestCase):
             )
         self.assertIsNone(entry["launch"])
 
-    def test_mark_generated_prefixes_each_stage(self) -> None:
+    def test_mark_generated_prefixes_llir(self) -> None:
         token = "@" + "generated"
-        expected = {
-            "llir": ";",
-            "ttir": "//",
-            "amdgcn": ";",
-            "ptx": "//",
-        }
-        for stage, prefix in expected.items():
-            marked = mark_generated(stage, "body\n")
-            self.assertTrue(marked.startswith(f"{prefix} {token} "))
-            self.assertTrue(marked.endswith("body\n"))
-            self.assertEqual(mark_generated(stage, marked), marked)
+        marked = mark_generated("llir", "body\n")
+        self.assertTrue(marked.startswith(f"; {token} "))
+        self.assertTrue(marked.endswith("body\n"))
+        self.assertEqual(mark_generated("llir", marked), marked)
 
-    def test_write_case_marks_files_and_hashes_marked_text(self) -> None:
+    def test_write_case_exports_only_llir(self) -> None:
         token = "@" + "generated"
         asm = {
             "llir": "; ModuleID = 'k'\n",
             # ttgir is still produced by the compiler at runtime but is no
             # longer exported: it must not yield a file or a files entry.
             "ttgir": "module {\n}\n",
-            "amdgcn": "\t.text\n",
-            "ptx": "\t.version 8.0\n",
         }
         kernel = types.SimpleNamespace(asm=asm, name="k")
         with tempfile.TemporaryDirectory() as tmp:
             entry = write_case(
                 tmp, kernel, target="t", case="c", arch="gfx950", source="s"
             )
-            self.assertNotIn("ttgir", entry["files"])
+            self.assertEqual(set(entry["files"]), {"llir"})
             self.assertFalse(os.path.exists(os.path.join(tmp, "kernel.ttgir")))
-            self.assertNotIn("ttgir", entry["compile"]["stages_present"])
-            for stage, original in asm.items():
-                if stage == "ttgir":
-                    continue
-                with open(os.path.join(tmp, f"kernel.{stage}")) as f:
-                    text = f.read()
-                self.assertIn(token, text)
-                self.assertTrue(text.endswith(original))
-                digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-                self.assertEqual(entry["files"][stage]["sha256"], digest)
+            self.assertEqual(entry["compile"]["stages_present"], ["llir"])
+            with open(os.path.join(tmp, "kernel.llir")) as f:
+                text = f.read()
+            self.assertIn(token, text)
+            self.assertTrue(text.endswith(asm["llir"]))
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            self.assertEqual(entry["files"]["llir"]["sha256"], digest)
 
 
 class _ReplayTensor:

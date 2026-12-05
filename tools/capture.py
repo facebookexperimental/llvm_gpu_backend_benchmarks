@@ -9,10 +9,10 @@ or triton, so host-side tooling can reuse the naming/manifest helpers)::
 
 How capture works: every kernel compiled through Triton Beta ends up as a
 ``CompiledKernel`` with an ``asm`` dict. The LLVM stage input is exactly
-``asm["llir"]`` -- that string is the artifact we export, plus ``ttir``
-and the backend reference output (``amdgcn``
-on AMD via ``HIPBackend.make_amdgcn``, ``ptx`` on NVIDIA via
-``CUDABackend.make_ptx``) for provenance. Four hooks cover every
+``asm["llir"]`` -- that string is the only artifact we export. The backend
+reference outputs (``amdgcn`` on AMD, ``ptx`` on NVIDIA) and ``ttir`` are
+consumed, never stored: the benchmark is used for the backend, not a
+snapshot of it. Four hooks cover every
 launch path:
 
 - ``JITFunction.run`` (covers ``@triton.jit`` launches and autotune winners:
@@ -46,10 +46,10 @@ from pathlib import Path
 
 MANIFEST_VERSION = 1
 
-# Stage preference order: llir is the deliverable, the rest is provenance.
-# amdgcn is the AMD reference output, ptx the NVIDIA one; each backend only
-# produces its own, so cases carry exactly one of them.
-STAGES = ("llir", "ttir", "amdgcn", "ptx")
+# Stage preference order: llir is the deliverable. The backend reference
+# outputs and ttir are consumed at capture time (e.g. the torchtlx kernel
+# filter reads the in-memory ttgir), never written to disk.
+STAGES = ("llir",)
 
 # Phabricator treats a file as generated when its content carries this
 # token. Assemble it from pieces so this hand-written file does not carry
@@ -57,9 +57,6 @@ STAGES = ("llir", "ttir", "amdgcn", "ptx")
 GENERATED_TOKEN = "@" + "generated"
 _COMMENT_PREFIX = {
     "llir": ";",
-    "ttir": "//",
-    "amdgcn": ";",
-    "ptx": "//",
 }
 
 
@@ -174,7 +171,11 @@ def case_latencies(session, torch, run, timeable: bool = True) -> dict:
     """Map each captured kernel to ``(latency_ms, latency_kind)``.
 
     Autotuned configs carry their sweep median; anything else shares one timed
-    relaunch of the case (exact for single-kernel cases). Non-timeable cases
+    relaunch of the case (exact for single-kernel cases) -- but only when the
+    caller opts in by passing ``timeable=True``. Regeneration passes
+    ``timeable=False`` unless a retune sweep was explicitly requested, so a
+    refresh never retimes: latencies are never stored in the corpus, and the
+    sweep median exists only to rank the in-flight sweep. Non-timeable cases
     (e.g. script executions with side effects) keep whatever the sweep
     recorded, if anything.
     """
@@ -334,7 +335,7 @@ def _launch_block(compiled) -> dict:
 
 
 def _record_grid(desc: dict, bound: list, kwargs) -> None:
-    """Fill grid/grid_repr from the run kwargs plus constexpr meta values."""
+    """Fill grid from the run kwargs plus constexpr meta values."""
     try:
         meta = {
             name: value
@@ -343,7 +344,6 @@ def _record_grid(desc: dict, bound: list, kwargs) -> None:
         }
         desc["constexprs"] = meta
         grid = (kwargs or {}).get("grid")
-        desc["grid_repr"] = repr(grid)[:200]
         grid_vals = eval_grid(grid, meta)
         desc["grid"] = list(grid_vals) if grid_vals else None
     except Exception:
@@ -392,7 +392,6 @@ def record_launch(
     """
     desc: dict = {
         "grid": None,
-        "grid_repr": None,
         "block": {},
         "device": None,
         "args": [],
@@ -550,8 +549,6 @@ def write_case(
     source: str,
     input_spec: dict | None = None,
     extra: dict | None = None,
-    latency_ms: float | None = None,
-    latency_kind: str | None = None,
     launch: dict | None = None,
 ) -> dict:
     """Write one captured kernel's artifacts + compile.json. Returns the manifest entry."""
@@ -582,8 +579,6 @@ def write_case(
         "case": case,
         "kernel_name": desc.get("name"),
         "target_arch": desc.get("target_arch"),
-        "latency_ms": latency_ms,
-        "latency_kind": latency_kind,
         "launch": launch,
         "files": files,
         "compile": desc,

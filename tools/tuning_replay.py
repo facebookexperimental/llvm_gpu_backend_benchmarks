@@ -101,14 +101,10 @@ def _legacy_configs(
         config = parse_winner_config((artifact.get("extra") or {}).get("winner_config"))
         if config is None:
             continue
-        ms = artifact.get("latency_ms")
-        if (
-            isinstance(config, dict)
-            and isinstance(ms, (float, int))
-            and math.isfinite(ms)
-        ):
-            found.append({"config": config, "latency_ms": ms})
-    return sorted(found, key=lambda item: float(item["latency_ms"])) or None
+        if not isinstance(config, dict):
+            continue
+        found.append({"config": config})
+    return found or None
 
 
 def _config_fingerprint(configs) -> str:
@@ -331,10 +327,22 @@ class TuningReplay:
             "kernel": kernel,
             "workload": self.workload,
             "config": winner.all_kwargs(),
+            # What this selection is, without parsing the ledger key: the
+            # workload case, the kernel, the autotuner that offered the
+            # candidates, and the fingerprint of that candidate space.
+            "descriptor": {
+                "workload": self.workload,
+                "kernel": kernel,
+                "candidate_fingerprint": fingerprint,
+            },
         }
         path = _source_path(autotuner.base_fn)
         if path:
             record["source_path"] = path
+            record["descriptor"]["source_path"] = path
+        record["descriptor"]["autotuner"] = (
+            f"{autotuner.base_fn.__module__}.{autotuner.base_fn.__qualname__}"
+        )
         record["candidate_fingerprint"] = fingerprint
         if benchmarked:
             record["tuned_at"] = datetime.now(timezone.utc).isoformat(
@@ -342,6 +350,10 @@ class TuningReplay:
             )
             if self.commit:
                 record["tuned_commit"] = self.commit
+            # Retained alternatives carry configs only: replay matches the
+            # winner against the live candidates, and latencies are never
+            # stored. Ranked by the in-flight sweep timing for a stable
+            # top-5, then the numbers are dropped.
             options = sorted(
                 (
                     {"config": config.all_kwargs(), "latency_ms": timing[0]}
@@ -350,7 +362,7 @@ class TuningReplay:
                 ),
                 key=lambda row: row["latency_ms"],
             )
-            record["configs"] = options[:5]
+            record["configs"] = [{"config": row["config"]} for row in options[:5]]
         self.records[key] = record
         return record
 
@@ -424,6 +436,7 @@ class TuningReplay:
             record = self._store(
                 autotuner, kernel, identity, event_key in self._measured, fingerprint
             )
+            record["descriptor"]["key"] = json.loads(_canonical(cache_key))
             self._selected[identity] = record
             self._drop_superseded_key(identity, legacy_identity, record)
             return result
@@ -468,7 +481,7 @@ class TuningReplay:
                 if option["config"] == record["config"]:
                     self.timings[id(result)] = (
                         _canonical(record["config"]),
-                        option["latency_ms"],
+                        option.get("latency_ms"),
                     )
                     break
             if identity not in self._replayed:
@@ -568,7 +581,10 @@ class TuningReplay:
                     )
                     continue
                 kept.append(option)
-                self.timings[id(compiled)] = (_canonical(values), option["latency_ms"])
+                self.timings[id(compiled)] = (
+                    _canonical(values),
+                    option.get("latency_ms"),
+                )
                 self.recompiled[id(compiled)] = (autotuner.fn, args, options)
         finally:
             # Leave the shared args (e.g. descriptors) in the winner's shape.

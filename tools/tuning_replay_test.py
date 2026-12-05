@@ -202,15 +202,28 @@ class TuningReplayTest(unittest.TestCase):
         self.assertEqual(tuner.benchmarks, 0)
         self.assertNotIn("tuned_at", next(iter(replay.records.values())))
 
+    def test_stored_record_has_identifiable_descriptor_and_no_latencies(self) -> None:
+        records = self._record()
+        record = next(iter(records.values()))
+        self.assertEqual(record["workload"], "case")
+        self.assertEqual(record["kernel"], "_kernel")
+        descriptor = record["descriptor"]
+        self.assertEqual(descriptor["workload"], "case")
+        self.assertEqual(descriptor["kernel"], "_kernel")
+        self.assertIn("candidate_fingerprint", descriptor)
+        self.assertTrue(descriptor["autotuner"].endswith("._kernel"))
+        for option in record["configs"]:
+            self.assertEqual(set(option), {"config"})
+            self.assertNotIn("latency_ms", option)
+
     def test_json_winner_config_is_replayed(self) -> None:
         # TuningReplay timings are canonical JSON (json.dumps), which uses
         # false/true/null -- ast.literal_eval alone rejects those, so the
-        # legacy parser must accept JSON too.
+        # legacy parser must accept JSON too. No latency is stored or needed.
         artifacts = [
             {
                 "case": "case",
                 "kernel_name": "_kernel",
-                "latency_ms": 2.0,
                 "extra": {"winner_config": '{"BLOCK": 16}'},
             }
         ]

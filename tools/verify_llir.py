@@ -2,13 +2,17 @@
 
 """Verify exported kernel.llir files are exactly the IR consumable by LLVM.
 
-For every case dir under <out>/<arch> with a kernel.llir, this re-feeds the
-saved LLVM IR text through the production Triton-Beta backend stage
-(`HIPBackend.make_amdgcn` on AMD, `CUDABackend.make_ptx` on NVIDIA -- the
-same entries the exporters' compilations used) and compares the result
-with the saved reference output (kernel.amdgcn / kernel.ptx). An exact
-(or comment-normalized) match proves the .llir is byte-for-byte the input
-LLVM consumed.
+For every case dir under <out>/<arch> with a kernel.llir, structural checks
+confirm a well-formed LLVM module for the arch. When a saved reference output
+(``kernel.amdgcn`` / ``kernel.ptx``) is present -- legacy corpora, or a local
+export that kept best-effort references -- this re-feeds the saved LLVM IR
+text through the production Triton-Beta backend stage
+(``HIPBackend.make_amdgcn`` on AMD, ``CUDABackend.make_ptx`` on NVIDIA -- the
+same entries the exporters' compilations used) and compares the result with
+the reference. An exact (or comment-normalized) match proves the .llir is
+byte-for-byte the input LLVM consumed. Cases without a reference only get
+structural checks: the corpus stores the LLIR input, not the backend output
+(the benchmark is used for the amdgcn, not a snapshot of it).
 
 Run on the export host (CPU-only, no GPU kernels launched)::
 

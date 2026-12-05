@@ -12,7 +12,9 @@ buck2 run @fbcode//mode/opt-amd-gpu fbcode//triton/benchmarks/tools:verify_llir 
 
 Recompiles each `kernel.llir` through the Triton Beta backend (AMD or
 NVIDIA, per `--arch`) and compares it with the saved reference output
-(`kernel.amdgcn` / `kernel.ptx`). `--skip-round-trip` runs structural checks.
+(`kernel.amdgcn` / `kernel.ptx`) where one is present. `--skip-round-trip`
+runs structural checks. The corpus stores only the LLIR input, not the
+backend output: cases without a reference get structural checks only.
 
 ## Replay kernels on GPU
 

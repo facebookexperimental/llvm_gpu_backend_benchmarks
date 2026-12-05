@@ -2,10 +2,8 @@
 
 """Prune all location (loc/debug) info from exported benchmark artifacts.
 
-Exported ``kernel.ttir`` carries MLIR ``#loc`` definitions
-with absolute buck-out paths, ``kernel.llir`` carries ``!dbg``/``!DI*``
-metadata, and ``kernel.amdgcn`` carries ``.file``/``.loc`` directives. None
-of it affects codegen (the LLIR round-trip consumes instructions, not debug
+Exported ``kernel.llir`` carries ``!dbg``/``!DI*`` metadata. None of it
+affects codegen (the LLIR round-trip consumes instructions, not debug
 attachments), but it embeds host paths, so every regeneration diffs every
 file. Stripping it makes artifacts host-independent and smaller.
 
@@ -28,10 +26,7 @@ import re
 import sys
 
 STAGE_FILES = {
-    "ttir": "kernel.ttir",
     "llir": "kernel.llir",
-    "amdgcn": "kernel.amdgcn",
-    "ptx": "kernel.ptx",
 }
 
 _LOC_DEF_RE = re.compile(r"^\s*#loc\d*\s*=")

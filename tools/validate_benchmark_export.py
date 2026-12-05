@@ -6,7 +6,8 @@ Require complete, nonempty manifest coverage, matching architecture and case
 identities, agreement with compile.json, and hashes matching artifact contents.
 Reject missing kernels, ready-export failures, location remnants, and LLVM
 modules missing required structure. This does not parse LLVM IR; verify_llir
-provides deeper checks.
+provides deeper checks. The corpus stores only ``kernel.llir`` per case (the
+LLVM-stage input); reference outputs are never stored.
 
 Optional changed-file input checks benchmark scope and kernel/config pairing::
 
@@ -25,13 +26,8 @@ import sys
 
 BENCHMARKS_PREFIX = "fbcode/triton/benchmarks/fbexperimental_triton_tlx_ops"
 
-_LOC_DEF_RE = re.compile(r"^\s*#loc\d*\s*=")
-_LOC_CALL_RE = re.compile(r" loc\(")
 _DBG_ATTACH_RE = re.compile(r"!dbg\s+!\d+")
 _DI_DEF_RE = re.compile(r"^!\d+\s*=\s*(distinct\s+)?!DI")
-_ASM_LOC_RE = re.compile(r"^\s*\.(loc|file)\b")
-_ASM_DEBUG_RE = re.compile(r"^\s*\.(cfi|Ltmp|debug)")
-_ASM_SKIP_RE = re.compile(r"^\s*\.(Lfunc_begin|Lline_table)")
 
 _KERNEL_RE = re.compile(r"define amdgpu_kernel void @([a-zA-Z_][a-zA-Z0-9_]*)")
 _PTX_KERNEL_RE = re.compile(r"define ptx_kernel void @([a-zA-Z_][a-zA-Z0-9_]*)")
@@ -39,12 +35,7 @@ _PTX_KERNEL_RE = re.compile(r"define ptx_kernel void @([a-zA-Z_][a-zA-Z0-9_]*)")
 # Assembled from pieces so this hand-written file does not carry the
 # token and get classified as generated itself.
 _GENERATED_TOKEN = "@" + "generated"
-_KERNEL_FILES = (
-    "kernel.ttir",
-    "kernel.llir",
-    "kernel.amdgcn",
-    "kernel.ptx",
-)
+_KERNEL_FILES = ("kernel.llir",)
 
 
 def _repo_rel(path: str) -> str:
@@ -67,17 +58,6 @@ def check_benchmark_only(files: list[str], arch: str, scope: str = "") -> list[s
     return problems
 
 
-def _mlir_loc_problems(filename: str, text: str) -> list[str]:
-    """MLIR loc definitions and attachments in ttir."""
-    problems = []
-    for i, line in enumerate(text.splitlines(), 1):
-        if _LOC_DEF_RE.match(line):
-            problems.append(f"{filename}:{i}: MLIR #loc definition")
-        elif _LOC_CALL_RE.search(line):
-            problems.append(f"{filename}:{i}: MLIR loc() attachment")
-    return problems
-
-
 def _llir_loc_problems(filename: str, text: str) -> list[str]:
     """LLVM debug attachments and metadata in llir."""
     problems = []
@@ -93,29 +73,6 @@ def _llir_loc_problems(filename: str, text: str) -> list[str]:
     return problems
 
 
-def _amdgcn_loc_problems(filename: str, text: str) -> list[str]:
-    """Assembler loc/debug directives and sections in amdgcn."""
-    problems = []
-    in_debug = False
-    for i, line in enumerate(text.splitlines(), 1):
-        stripped = line.strip()
-        if stripped.startswith(".section"):
-            in_debug = ".debug" in stripped
-            if in_debug:
-                problems.append(f"{filename}:{i}: .debug section")
-            continue
-        if stripped.startswith(".text"):
-            in_debug = False
-        if (
-            in_debug
-            or _ASM_LOC_RE.match(line)
-            or _ASM_DEBUG_RE.match(line)
-            or _ASM_SKIP_RE.match(line)
-        ):
-            problems.append(f"{filename}:{i}: assembler loc/debug line")
-    return problems
-
-
 def find_generated_problems(filename: str, text: str) -> list[str]:
     """Return a problem when an exported kernel file lacks the marker."""
     if filename in _KERNEL_FILES and _GENERATED_TOKEN not in text:
@@ -125,12 +82,8 @@ def find_generated_problems(filename: str, text: str) -> list[str]:
 
 def find_loc_problems(filename: str, text: str) -> list[str]:
     """Return loc/debug remnants in one artifact (empty when clean)."""
-    if filename == "kernel.ttir":
-        return _mlir_loc_problems(filename, text)
     if filename == "kernel.llir":
         return _llir_loc_problems(filename, text)
-    if filename in ("kernel.amdgcn", "kernel.ptx"):
-        return _amdgcn_loc_problems(filename, text)
     return []
 
 
