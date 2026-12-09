@@ -14,6 +14,8 @@ torch + HIP only) and checks exactness against reproduced RNG inputs.
 
 import json
 import os
+import shutil
+import tempfile
 import unittest
 
 try:
@@ -43,12 +45,29 @@ def _cdir() -> str:
 
 class ReProbeTest(unittest.TestCase):
     def test_probe_add_on_gpu(self) -> None:
+        self._check_probe(_cdir())
+
+    def test_recorded_shared_not_requested_as_dynamic_lds(self) -> None:
+        # A recorded size above any AMD LDS limit: requesting it as dynamic
+        # LDS fails the launch with hipErrorInvalidValue.
+        src = _cdir()
+        with tempfile.TemporaryDirectory() as cdir:
+            for name in ("kernel.llir", "kernel.hsaco"):
+                shutil.copy(os.path.join(src, name), cdir)
+            with open(os.path.join(src, "compile.json")) as f:
+                info = json.load(f)
+            info["launch"]["block"]["shared"] = 1 << 20
+            info["provenance"] = {"triton_version": "3.10.0"}
+            with open(os.path.join(cdir, "compile.json"), "w") as f:
+                json.dump(info, f)
+            self._check_probe(cdir)
+
+    def _check_probe(self, cdir: str) -> None:
         if torch is None:
             self.skipTest("torch unavailable")
         if not torch.cuda.is_available():
             self.skipTest("no CUDA/HIP device")
         hip = _hip()
-        cdir = _cdir()
         with open(os.path.join(cdir, "compile.json")) as f:
             launch = json.load(f)["launch"]
         res = launch_case(

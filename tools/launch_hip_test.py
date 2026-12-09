@@ -22,6 +22,7 @@ try:
     from triton.benchmarks.tools.launch_hip import (
         alloc_tensors,
         drop_specialized_args,
+        dynamic_shared_bytes,
         launch_case,
         make_arg_ptrs,
         parse_kernel_signature,
@@ -43,6 +44,7 @@ except ImportError:
     from launch_hip import (
         alloc_tensors,
         drop_specialized_args,
+        dynamic_shared_bytes,
         launch_case,
         make_arg_ptrs,
         parse_kernel_signature,
@@ -166,6 +168,23 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual((user, n), (self._sig(), 2))
         self.assertEqual(strip_scratch(self._sig()), (self._sig(), 0))
         self.assertEqual(strip_scratch([("ptr", 64)]), ([("ptr", 64)], 0))
+
+
+class DynamicSharedTest(unittest.TestCase):
+    def test_static_lds_for_3_10_and_later(self) -> None:
+        block = {"num_warps": 4, "shared": 1 << 20}
+        for version in ("3.10.0", "3.10.0+fb", "3.11.2", "3.10"):
+            self.assertEqual(dynamic_shared_bytes(version, block), 0)
+
+    def test_recorded_shared_for_older_triton(self) -> None:
+        block = {"num_warps": 4, "shared": 8192}
+        self.assertEqual(dynamic_shared_bytes("3.9.0+fb", block), 8192)
+        self.assertEqual(dynamic_shared_bytes("3.9.2", block), 8192)
+
+    def test_unknown_version_defaults_to_static(self) -> None:
+        block = {"num_warps": 4, "shared": 1 << 20}
+        self.assertEqual(dynamic_shared_bytes("", block), 0)
+        self.assertEqual(dynamic_shared_bytes("unknown", block), 0)
 
 
 class DropSpecializedTest(unittest.TestCase):
@@ -628,6 +647,7 @@ class _FakeHip:
     def __init__(self):
         self.launches = 0
         self.unloads = 0
+        self.shared: list = []
 
     def __getattr__(self, name: str):
         if name == "hipModuleLaunchKernel":
@@ -635,6 +655,7 @@ class _FakeHip:
             def _launch(*args) -> int:
                 assert len(args) == 11
                 self.launches += 1
+                self.shared.append(args[7])
                 return 0
 
             return _launch
@@ -661,10 +682,17 @@ class _FakeHip:
 
 
 class LaunchCaseTest(unittest.TestCase):
-    def _write_case(self, tmp: str, args: list, llir: str, block: dict) -> None:
+    def _write_case(
+        self,
+        tmp: str,
+        args: list,
+        llir: str,
+        block: dict,
+        provenance: dict | None = None,
+    ) -> None:
         with open(os.path.join(tmp, "kernel.llir"), "w") as f:
             f.write(llir)
-        compile_info = {
+        compile_info: dict = {
             "launch": {
                 "grid": [2, 1, 1],
                 "block": block,
@@ -672,6 +700,8 @@ class LaunchCaseTest(unittest.TestCase):
                 "args": args,
             }
         }
+        if provenance is not None:
+            compile_info["provenance"] = provenance
         with open(os.path.join(tmp, "compile.json"), "w") as f:
             json.dump(compile_info, f)
 
@@ -702,6 +732,7 @@ class LaunchCaseTest(unittest.TestCase):
         llir: str = _LLIR,
         block: dict | None = None,
         collect: bool = False,
+        provenance: dict | None = None,
     ):
         built = []
 
@@ -719,7 +750,7 @@ class LaunchCaseTest(unittest.TestCase):
             sys.modules[k] = fake
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                self._write_case(tmp, args, llir, block or {"num_warps": 4})
+                self._write_case(tmp, args, llir, block or {"num_warps": 4}, provenance)
                 hsaco_path = None
                 if prebuilt is not None:
                     hsaco_path = os.path.join(tmp, "prebuilt.hsaco")
@@ -808,6 +839,32 @@ class LaunchCaseTest(unittest.TestCase):
         self.assertEqual(set(res["outputs"]), {"b"})
         res, _torch, _hip, _built = self._replay(self._args())
         self.assertNotIn("outputs", res)
+
+    def test_replay_static_lds_requests_zero(self) -> None:
+        block = {"num_warps": 4, "shared": 1 << 20}
+        res, _torch, hip, _built = self._replay(
+            self._args(),
+            prebuilt=b"HSACO",
+            block=block,
+            provenance={"triton_version": "3.10.0"},
+        )
+        self.assertEqual(res["status"], "ok")
+        self.assertTrue(hip.shared)
+        for shared in hip.shared:
+            self.assertEqual(shared, 0)
+
+    def test_replay_legacy_triton_requests_recorded_shared(self) -> None:
+        block = {"num_warps": 4, "shared": 8192}
+        res, _torch, hip, _built = self._replay(
+            self._args(),
+            prebuilt=b"HSACO",
+            block=block,
+            provenance={"triton_version": "3.9.0"},
+        )
+        self.assertEqual(res["status"], "ok")
+        self.assertTrue(hip.shared)
+        for shared in hip.shared:
+            self.assertEqual(shared, 8192)
 
 
 if __name__ == "__main__":

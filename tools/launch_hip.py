@@ -37,6 +37,20 @@ _SIG_RE = re.compile(
 _WARP_SIZE = 64
 
 
+# Triton 3.10+ allocates all AMD LDS statically (block["shared"] is already
+# in the HSACO), so replay requests 0 dynamic LDS. Older captures still need
+# the recorded shared size passed through.
+def dynamic_shared_bytes(triton_version: str, block: dict) -> int:
+    """Dynamic LDS bytes to pass to hipModuleLaunchKernel."""
+    try:
+        major, minor, *_ = triton_version.split(".")
+        if (int(major), int(minor)) < (3, 10):
+            return int(block.get("shared") or 0)
+    except (ValueError, AttributeError):
+        pass
+    return 0
+
+
 def parse_kernel_signature(llir: str) -> tuple[str, list[tuple[str, int]]]:
     """Parse the kernel/function name plus [(kind, bits)] params.
 
@@ -509,7 +523,10 @@ def launch_case(
         gx, gy, gz = (int(v) for v in launch["grid"])
         block = launch["block"]
         threads = int(block["num_warps"]) * _WARP_SIZE
-        shared = int(block.get("shared") or 0)
+        triton_version = (compile_info.get("provenance") or {}).get(
+            "triton_version"
+        ) or ""
+        shared = dynamic_shared_bytes(triton_version, block)
         stream = torch.cuda.current_stream().cuda_stream
 
         def _fire():
