@@ -179,9 +179,22 @@ def _winner_config_recoverable(raw) -> bool:
     return False
 
 
-def _manifest_entry(
-    entry: dict, cases: dict, arch: str, *, check_winner_config: bool = False
-) -> tuple[tuple, list[str]]:
+def find_object_id_problems(record: dict) -> list[str]:
+    """Fields that would store a Python object id instead of a descriptor."""
+    problems = []
+    launch, extra = record.get("launch"), record.get("extra")
+    if isinstance(launch, dict) and "grid_repr" in launch:
+        problems.append("launch.grid_repr stores an object repr; record launch.grid")
+    winner = extra.get("winner_config") if isinstance(extra, dict) else None
+    if not _winner_config_recoverable(winner):
+        problems.append(
+            "winner_config is not a recoverable tuning selection; "
+            "retune this target to establish one before publishing"
+        )
+    return problems
+
+
+def _manifest_entry(entry: dict, cases: dict, arch: str) -> tuple[tuple, list[str]]:
     key = tuple(entry.get(field) for field in ("source", "target", "case"))
     if not all(isinstance(part, str) and part for part in key):
         return (), ["manifest artifact has an invalid source, target, or case"]
@@ -195,13 +208,7 @@ def _manifest_entry(
         problems.append(f"{name}: architecture mismatch")
     if not entry.get("files") or entry.get("files") != info.get("files"):
         problems.append(f"{name}: manifest file records disagree with compile.json")
-    if check_winner_config and not _winner_config_recoverable(
-        (entry.get("extra") or {}).get("winner_config")
-    ):
-        problems.append(
-            f"{name}: winner_config is not a recoverable tuning selection; "
-            "retune this target to establish one before publishing"
-        )
+    problems.extend(f"{name}: {problem}" for problem in find_object_id_problems(entry))
     return key, problems
 
 
@@ -218,12 +225,7 @@ def _manifest_coverage(
             continue
         if target and entry.get("target") != target:
             continue
-        # Only the target under validation is judged on winner_config
-        # recoverability: legacy manifests legitimately carry opaque
-        # entries for other targets until those targets are retuned.
-        key, errors = _manifest_entry(
-            entry, cases, arch, check_winner_config=bool(target)
-        )
+        key, errors = _manifest_entry(entry, cases, arch)
         problems.extend(errors)
         if key in seen:
             problems.append(f"duplicate manifest artifact: {key}")
@@ -307,6 +309,7 @@ def validate_tree(out_root: str, arch: str, source: str = "", target: str = "") 
         except (OSError, ValueError):
             info = {}
         key = (info.get("source", s), info.get("target", t), info.get("case", case))
+        problems.extend(find_object_id_problems(info))
         if not all(isinstance(part, str) and part for part in key):
             problems.append("invalid compile.json case identity")
         elif key in cases:

@@ -186,7 +186,7 @@ class ManifestTest(unittest.TestCase):
         with open(self.path, "w") as stream:
             json.dump(manifest, stream)
 
-    def test_opaque_winner_config_fails_target_scoped_validation(self) -> None:
+    def test_opaque_winner_config_fails_validation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             _write_case(tmp)
             manifest_path = os.path.join(tmp, "gfx942", "manifest.json")
@@ -197,21 +197,47 @@ class ManifestTest(unittest.TestCase):
             }
             with open(manifest_path, "w") as f:
                 json.dump(manifest, f)
-            report = validate_tree(tmp, "gfx942", "tlx_ops", "mm")
-            self.assertIn("manifest.json", report["failures"])
-            self.assertTrue(
-                any("winner_config" in p for p in report["failures"]["manifest.json"])
-            )
-            # Unscoped validation carries legacy entries forward: only the
-            # target under validation is judged on recoverability.
-            report = validate_tree(tmp, "gfx942")
-            self.assertFalse(
-                any(
-                    "winner_config" in p
-                    for problems in report["failures"].values()
-                    for p in problems
+            # Scoped and unscoped validation both reject the object id.
+            for scope in (("tlx_ops", "mm"), ()):
+                report = validate_tree(tmp, "gfx942", *scope)
+                self.assertTrue(
+                    any(
+                        "winner_config" in p
+                        for p in report["failures"].get("manifest.json", [])
+                    ),
+                    scope,
                 )
-            )
+
+    def test_grid_repr_fails_in_case_and_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cdir = _write_case(tmp)
+            launch = {"grid": [4, 1, 1], "grid_repr": "<function grid at 0x7f00>"}
+            config_path = os.path.join(cdir, "compile.json")
+            with open(config_path) as f:
+                info = json.load(f)
+            info["launch"] = dict(launch)
+            with open(config_path, "w") as f:
+                json.dump(info, f)
+            manifest_path = os.path.join(tmp, "gfx942", "manifest.json")
+            with open(manifest_path) as f:
+                manifest = json.load(f)
+            manifest["artifacts"][0]["launch"] = dict(launch)
+            with open(manifest_path, "w") as f:
+                json.dump(manifest, f)
+            report = validate_tree(tmp, "gfx942")
+            for name in ("tlx_ops/mm/case1", "manifest.json"):
+                self.assertTrue(
+                    any("grid_repr" in p for p in report["failures"].get(name, [])),
+                    name,
+                )
+            # The structured grid alone is the accepted launch record.
+            del info["launch"]["grid_repr"]
+            del manifest["artifacts"][0]["launch"]["grid_repr"]
+            with open(config_path, "w") as f:
+                json.dump(info, f)
+            with open(manifest_path, "w") as f:
+                json.dump(manifest, f)
+            self.assertEqual(validate_tree(tmp, "gfx942")["failures"], {})
 
     def test_stale_manifest_hash_fails(self) -> None:
         manifest = self.read_manifest()
