@@ -14,6 +14,8 @@ try:
     from triton.benchmarks.tools.capture import (
         append_run_manifest,
         CaptureSession,
+        GENERATED_JSON_VALUE,
+        GENERATED_TOKEN,
         normalize_winner_config,
         write_case,
     )
@@ -23,6 +25,8 @@ except ImportError:
     from capture import (
         append_run_manifest,
         CaptureSession,
+        GENERATED_JSON_VALUE,
+        GENERATED_TOKEN,
         normalize_winner_config,
         write_case,
     )
@@ -88,8 +92,17 @@ class WriteCaseTest(unittest.TestCase):
                 }
                 entry = write_case(directory, _FakeKernel(), **options)
                 self.assertNotIn("exported_at", entry)
+                self.assertNotIn(GENERATED_TOKEN, entry)
                 first = path.read_bytes()
-                self.assertEqual(json.loads(first), entry)
+                self.assertEqual(
+                    json.loads(first), {GENERATED_TOKEN: GENERATED_JSON_VALUE, **entry}
+                )
+                # The marker is the first line after the brace, where
+                # Phabricator's generated-file matcher looks for it.
+                self.assertEqual(
+                    first.decode().splitlines()[1],
+                    f'  "{GENERATED_TOKEN}": "{GENERATED_JSON_VALUE}",',
+                )
                 write_case(directory, _FakeKernel(), **options)
                 self.assertEqual(path.read_bytes(), first)
 
@@ -280,3 +293,7 @@ class AppendRunManifestTest(unittest.TestCase):
             records = updated["autotune"]["tlx_ops"]
             self.assertEqual(records["good_op"], {"key": "new-winner"})
             self.assertEqual(records["bad_op"], {"key": "old-winner"})
+            # A legacy manifest without the marker gains it on rewrite; the
+            # artifacts copied from compile.json entries do not carry it.
+            self.assertEqual(updated[GENERATED_TOKEN], GENERATED_JSON_VALUE)
+            self.assertTrue(all(GENERATED_TOKEN not in a for a in updated["artifacts"]))

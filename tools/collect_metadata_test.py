@@ -284,8 +284,11 @@ class CollectTest(unittest.TestCase):
             self.assertEqual(main(["--arch", "gfx950", "--out", root]), 0)
             path = os.path.join(root, "gfx950", "metadata.json")
             with open(path) as f:
-                doc = json.load(f)
+                text = f.read()
+            doc = json.loads(text)
         self.assertEqual(doc["summary"]["cases"], 6)
+        token = "@" + "generated"
+        self.assertTrue(text.splitlines()[1].startswith(f'  "{token}": "by '))
 
 
 if __name__ == "__main__":

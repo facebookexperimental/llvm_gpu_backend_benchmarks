@@ -97,6 +97,12 @@ except ImportError:
     problem_flops = _mod.problem_flops
 
 
+# Same marker as capture.GENERATED_TOKEN / GENERATED_JSON_VALUE (this script
+# also runs without buck packaging, so it does not import capture).
+_GENERATED_TOKEN = "@" + "generated"
+_GENERATED_JSON_VALUE = "by triton.benchmarks.tools; regenerate, do not edit"
+
+
 def _arg_nbytes(rec: dict, sig_entry) -> int | None:
     """Byte size of one recorded arg (tensor dims or scalar width)."""
     if rec.get("kind") == "tensor":
@@ -265,7 +271,12 @@ def main(argv=None) -> int:
     doc = collect(args.out, args.arch)
     path = os.path.join(args.out, args.arch, "metadata.json")
     with open(path, "w") as f:
-        json.dump(doc, f, indent=2, sort_keys=True)
+        json.dump(
+            {_GENERATED_TOKEN: _GENERATED_JSON_VALUE, **doc},
+            f,
+            indent=2,
+            sort_keys=True,
+        )
         f.write("\n")
     summary = doc["summary"]
     print(

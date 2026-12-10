@@ -60,6 +60,18 @@ _COMMENT_PREFIX = {
 }
 
 
+# JSON has no comments, so generated JSON carries the token as a top-level key
+# (the form most checked-in fbsource JSON uses). With sort_keys it is the
+# first line, where Phabricator's generated-file matcher, and with it the
+# RADAR size limits on non-generated files, recognize it.
+GENERATED_JSON_VALUE = "by triton.benchmarks.tools; regenerate, do not edit"
+
+
+def with_generated_marker(doc: dict) -> dict:
+    """Return ``doc`` with the generated-file marker key, for writing to disk."""
+    return {GENERATED_TOKEN: GENERATED_JSON_VALUE, **doc}
+
+
 def mark_generated(stage: str, text: str) -> str:
     """Return artifact text prefixed with the generated-file marker."""
     if GENERATED_TOKEN in text:
@@ -587,7 +599,7 @@ def write_case(
         "provenance": triton_provenance(),
     }
     with open(os.path.join(out_dir, "compile.json"), "w") as f:
-        json.dump(entry, f, indent=2, sort_keys=True)
+        json.dump(with_generated_marker(entry), f, indent=2, sort_keys=True)
         f.write("\n")
     return entry
 
@@ -1020,7 +1032,7 @@ def _write_manifest(out_root: str, arch: str, manifest: dict) -> str:
         entry.pop("exported_at", None)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
-        json.dump(manifest, f, indent=2, sort_keys=True)
+        json.dump(with_generated_marker(manifest), f, indent=2, sort_keys=True)
         f.write("\n")
     return path
 
