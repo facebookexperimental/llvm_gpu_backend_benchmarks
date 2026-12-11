@@ -106,31 +106,6 @@ def _jsonable(value):
     return repr(value)
 
 
-def triton_provenance() -> dict:
-    """Best-effort Triton Beta build provenance (never raises)."""
-    prov: dict = {}
-    try:
-        import triton
-
-        prov["triton_version"] = getattr(triton, "__version__", "unknown")
-        try:
-            from triton.fb_version_info import get_version_info  # type: ignore
-
-            prov["fb_version_info"] = _jsonable(get_version_info())
-        except Exception:
-            pass
-        try:
-            import triton.backends.compiler as _c  # noqa: F401
-        except Exception:
-            pass
-    except Exception as e:
-        prov["triton_import_error"] = repr(e)
-    for key in ("TRITON_CACHE_DIR", "TRITON_PRINT_AUTOTUNING"):
-        if os.environ.get(key):
-            prov[key] = os.environ[key]
-    return prov
-
-
 def probe_arch_id() -> str:
     """Best-effort arch identifiers for device 0 (never raises).
 
@@ -596,7 +571,6 @@ def write_case(
         "compile": desc,
         "input_spec": input_spec or {},
         "extra": extra or {},
-        "provenance": triton_provenance(),
     }
     with open(os.path.join(out_dir, "compile.json"), "w") as f:
         json.dump(with_generated_marker(entry), f, indent=2, sort_keys=True)
@@ -1018,7 +992,6 @@ def write_run_manifest(
         "manifest_version": MANIFEST_VERSION,
         "arch": arch,
         "triton_channel": "beta",
-        "provenance": triton_provenance(),
         "artifacts": [dict(entry) for entry in entries],
         "failures": failures,
     }
@@ -1126,7 +1099,6 @@ def append_run_manifest(
             "manifest_version": MANIFEST_VERSION,
             "arch": arch,
             "triton_channel": "beta",
-            "provenance": triton_provenance(),
             "artifacts": [],
             "failures": [],
         }

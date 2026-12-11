@@ -8,7 +8,6 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 try:
     from triton.benchmarks.tools.capture import (
@@ -83,28 +82,27 @@ class WriteCaseTest(unittest.TestCase):
     def test_same_kernel_writes_identical_metadata_without_timestamp(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "compile.json"
-            with patch(f"{write_case.__module__}.triton_provenance", return_value={}):
-                options = {
-                    "arch": "gfx942",
-                    "source": "tlx_ops",
-                    "target": "mm",
-                    "case": "case",
-                }
-                entry = write_case(directory, _FakeKernel(), **options)
-                self.assertNotIn("exported_at", entry)
-                self.assertNotIn(GENERATED_TOKEN, entry)
-                first = path.read_bytes()
-                self.assertEqual(
-                    json.loads(first), {GENERATED_TOKEN: GENERATED_JSON_VALUE, **entry}
-                )
-                # The marker is the first line after the brace, where
-                # Phabricator's generated-file matcher looks for it.
-                self.assertEqual(
-                    first.decode().splitlines()[1],
-                    f'  "{GENERATED_TOKEN}": "{GENERATED_JSON_VALUE}",',
-                )
-                write_case(directory, _FakeKernel(), **options)
-                self.assertEqual(path.read_bytes(), first)
+            options = {
+                "arch": "gfx942",
+                "source": "tlx_ops",
+                "target": "mm",
+                "case": "case",
+            }
+            entry = write_case(directory, _FakeKernel(), **options)
+            self.assertNotIn("exported_at", entry)
+            self.assertNotIn(GENERATED_TOKEN, entry)
+            first = path.read_bytes()
+            self.assertEqual(
+                json.loads(first), {GENERATED_TOKEN: GENERATED_JSON_VALUE, **entry}
+            )
+            # The marker is the first line after the brace, where
+            # Phabricator's generated-file matcher looks for it.
+            self.assertEqual(
+                first.decode().splitlines()[1],
+                f'  "{GENERATED_TOKEN}": "{GENERATED_JSON_VALUE}",',
+            )
+            write_case(directory, _FakeKernel(), **options)
+            self.assertEqual(path.read_bytes(), first)
 
     def test_winner_config_is_normalized_to_canonical_json(self) -> None:
         class _Config:
@@ -125,19 +123,18 @@ class WriteCaseTest(unittest.TestCase):
                 "<triton.runtime.autotuner.Config object at 0x7f123456>"
             )
         with tempfile.TemporaryDirectory() as directory:
-            with patch(f"{write_case.__module__}.triton_provenance", return_value={}):
-                with self.assertRaises(ValueError):
-                    write_case(
-                        directory,
-                        _FakeKernel(),
-                        arch="gfx942",
-                        source="tlx_ops",
-                        target="mm",
-                        case="case",
-                        extra={
-                            "winner_config": "<triton.runtime.autotuner.Config object at 0x1>"
-                        },
-                    )
+            with self.assertRaises(ValueError):
+                write_case(
+                    directory,
+                    _FakeKernel(),
+                    arch="gfx942",
+                    source="tlx_ops",
+                    target="mm",
+                    case="case",
+                    extra={
+                        "winner_config": "<triton.runtime.autotuner.Config object at 0x1>"
+                    },
+                )
 
 
 def _launcher_with_kernel(kernel):
@@ -268,7 +265,6 @@ class AppendRunManifestTest(unittest.TestCase):
                 "manifest_version": 1,
                 "arch": arch,
                 "triton_channel": "beta",
-                "provenance": {},
                 "artifacts": [],
                 "failures": [],
                 "autotune": {
