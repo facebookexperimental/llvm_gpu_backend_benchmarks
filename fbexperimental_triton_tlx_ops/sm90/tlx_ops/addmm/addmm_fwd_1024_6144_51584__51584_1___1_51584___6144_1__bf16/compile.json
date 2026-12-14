@@ -1,6 +1,6 @@
 {
   "arch": "sm90",
-  "case": "mm_fwd_64_4096_4096_(4096, 1)_(4096, 1)_bf16__k5",
+  "case": "addmm_fwd_1024_6144_51584_(51584, 1)_(1, 51584)_(6144, 1)_bf16",
   "compile": {
     "backend": "str",
     "cluster_dims": [
@@ -8,7 +8,7 @@
       1,
       1
     ],
-    "name": "matmul_kernel_tma_ws_hopper_cooperative",
+    "name": "addmm_kernel_tma_ws",
     "num_ctas": 1,
     "num_stages": 1,
     "num_warps": 12,
@@ -19,29 +19,35 @@
     "target_arch": 90
   },
   "extra": {
-    "launch": "matmul_kernel_tma_ws_hopper_cooperative",
-    "masking": "mn_tail",
+    "launch": "addmm_kernel_tma_ws",
+    "masking": "even",
     "selection": {
       "candidates_kept": 0,
       "candidates_seen": 0
     },
-    "strategy": "ws_cooperative",
-    "winner_config": "{\"BK\":256,\"BM\":128,\"BN\":64,\"EPILOGUE_SUBTILE\":false,\"GROUP_SIZE_M\":1,\"NUM_MMA_GROUPS\":2,\"NUM_STAGES\":2,\"SPLIT_K\":1,\"SWAP_AB\":true,\"multicast\":false,\"num_ctas\":1,\"num_stages\":1,\"num_warps\":4}"
+    "strategy": "tma_ws",
+    "winner_config": "{\"BK\":128,\"BM\":128,\"BN\":128,\"EPILOGUE_PARTITION\":false,\"EPILOGUE_SUBTILE\":false,\"GROUP_SIZE_M\":8,\"NUM_CTAS\":1,\"NUM_STAGES\":3,\"USE_PINGPONG\":false,\"ctas_per_cga\":[1,1,1],\"multicast\":false,\"num_ctas\":1,\"num_stages\":1,\"num_warps\":4}"
   },
   "files": {
     "llir": {
       "file": "kernel.llir",
-      "sha256": "1564d333978c390c262674aadaf546beb53ba1b4a7d8fa9aed9b362fd11f95ed"
+      "sha256": "53f947cb57da24e05affa45ba6fb5a6e4328c33276088534c5df5c3fa0ca1659"
     }
   },
   "input_spec": {
-    "K": 4096,
-    "M": 64,
-    "N": 4096,
     "dtype": "bf16",
+    "entry": [
+      "1024",
+      "6144",
+      "51584",
+      "(51584, 1)",
+      "(1, 51584)",
+      "(6144, 1)",
+      "bf16"
+    ],
     "space": null
   },
-  "kernel_name": "matmul_kernel_tma_ws_hopper_cooperative",
+  "kernel_name": "addmm_kernel_tma_ws",
   "launch": {
     "args": [
       {
@@ -60,63 +66,38 @@
         "type": "TensorDescriptor"
       },
       {
-        "kind": "other",
-        "name": "workspace_desc",
-        "type": "TensorDescriptor"
-      },
-      {
-        "kind": "other",
-        "name": "b_tail_desc",
-        "type": "TensorDescriptor"
-      },
-      {
-        "kind": "other",
-        "name": "b_tail2_desc",
-        "type": "TensorDescriptor"
-      },
-      {
-        "kind": "other",
-        "name": "c_tail_desc",
-        "type": "TensorDescriptor"
-      },
-      {
-        "kind": "other",
-        "name": "c_tail2_desc",
-        "type": "TensorDescriptor"
-      },
-      {
         "dtype": "bfloat16",
         "kind": "tensor",
-        "name": "bias_ptr",
-        "role": "unknown",
+        "name": "y_ptr",
+        "role": "in",
         "shape": [
-          64,
-          4096
+          1024,
+          6144
         ],
         "stride": [
-          4096,
+          6144,
           1
         ]
       },
       {
         "kind": "int",
         "name": "M",
-        "value": 4096
+        "value": 1024
       },
       {
         "kind": "int",
         "name": "N",
-        "value": 64
+        "value": 6144
       },
       {
         "kind": "int",
         "name": "K",
-        "value": 4096
+        "value": 51584
       },
       {
         "kind": "int",
-        "name": "stride_bias",
-        "value": 0
+        "name": "stride_ym",
+        "value": 6144
       }
     ],
     "block": {
@@ -129,35 +110,33 @@
       "num_ctas": 1,
       "num_warps": 12,
       "profile_scratch_size": 0,
-      "shared": 213224
+      "shared": 229528
     },
     "constexprs": {
-      "ADD_BIAS": false,
-      "A_ROW_MAJOR": false,
-      "BK": 256,
+      "BK": 128,
       "BM": 128,
-      "BN": 64,
+      "BN": 128,
       "B_ROW_MAJOR": false,
+      "EPILOGUE_PARTITION": false,
       "EPILOGUE_SUBTILE": false,
-      "GROUP_SIZE_M": 1,
-      "NUM_MMA_GROUPS": 2,
+      "GROUP_SIZE_M": 8,
+      "NUM_CTAS": 1,
       "NUM_SMS": 132,
-      "NUM_STAGES": 2,
-      "SPLIT_K": 1,
-      "SWAP_AB": true
+      "NUM_STAGES": 3,
+      "USE_PINGPONG": false
     },
     "device": "cuda:0",
     "grid": [
-      32,
+      132,
       1,
       1
     ]
   },
   "manifest_version": 1,
   "provenance": {
-    "triton_version": "3.9.0+fb"
+    "triton_version": "3.10.0+fb"
   },
   "source": "tlx_ops",
-  "target": "mm",
+  "target": "addmm",
   "target_arch": 90
 }
