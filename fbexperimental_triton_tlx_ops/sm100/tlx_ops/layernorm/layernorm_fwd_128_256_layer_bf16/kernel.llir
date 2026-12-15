@@ -7,7 +7,7 @@ target datalayout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i
 @.str = private unnamed_addr constant [11 x i8] c"__CUDA_FTZ\00", align 1
 
 ; Function Attrs: nounwind
-define ptx_kernel void @kernel_rmsnorm_fwd_single_cta(ptr addrspace(1) align 16 %0, ptr addrspace(1) align 16 %1, ptr addrspace(1) align 16 %2, ptr addrspace(1) align 16 %3, i32 %4, float %5, ptr addrspace(1) align 16 %6, ptr addrspace(1) align 16 %7, ptr addrspace(1) nofree readnone captures(none) %8, ptr addrspace(1) nofree readnone captures(none) %9) local_unnamed_addr #0 {
+define ptx_kernel void @kernel_rmsnorm_fwd_single_cta(ptr addrspace(1) align 16 %0, ptr addrspace(1) align 16 %1, ptr addrspace(1) nofree readonly align 16 captures(none) %2, ptr addrspace(1) align 16 %3, i32 %4, float %5, ptr addrspace(1) nofree readonly align 16 captures(none) %6, ptr addrspace(1) align 16 %7, ptr addrspace(1) nofree readnone captures(none) %8, ptr addrspace(1) nofree readnone captures(none) %9) local_unnamed_addr #0 {
   %11 = tail call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
   %12 = lshr i32 %11, 5
   %13 = tail call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
@@ -17,18 +17,17 @@ define ptx_kernel void @kernel_rmsnorm_fwd_single_cta(ptr addrspace(1) align 16 
   %17 = and i32 %16, 254
   %18 = zext nneg i32 %17 to i64
   %19 = getelementptr [2 x i8], ptr addrspace(1) %2, i64 %18
-  %20 = tail call <2 x bfloat> asm sideeffect "mov.u32 $0, $1;\0A\09@$3 ld.global.b32 { $0 }, [ $2 + 0 ];", "=r,r,l,b"(<2 x bfloat> zeroinitializer, ptr addrspace(1) %19, i1 true) #6
+  %20 = load <2 x i16>, ptr addrspace(1) %19, align 4
   %21 = shl nuw nsw i32 %11, 2
   %22 = and i32 %21, 252
   %23 = and i32 %12, 2
   %24 = or disjoint i32 %23, %22
   %25 = getelementptr inbounds nuw i8, ptr addrspace(3) @global_smem, i32 %24
-  %bc = bitcast <2 x bfloat> %20 to <2 x i16>
-  %26 = shufflevector <2 x i16> %bc, <2 x i16> poison, <1 x i32> zeroinitializer
+  %26 = shufflevector <2 x i16> %20, <2 x i16> poison, <1 x i32> zeroinitializer
   store <1 x i16> %26, ptr addrspace(3) %25, align 2
   %27 = xor i32 %24, 320
   %28 = getelementptr inbounds nuw i8, ptr addrspace(3) @global_smem, i32 %27
-  %29 = shufflevector <2 x i16> %bc, <2 x i16> poison, <1 x i32> <i32 1>
+  %29 = shufflevector <2 x i16> %20, <2 x i16> poison, <1 x i32> <i32 1>
   store <1 x i16> %29, ptr addrspace(3) %28, align 2
   tail call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
   %30 = and i32 %16, 252
@@ -39,12 +38,11 @@ define ptx_kernel void @kernel_rmsnorm_fwd_single_cta(ptr addrspace(1) align 16 
   %35 = getelementptr inbounds nuw i8, ptr addrspace(3) @global_smem, i32 %34
   %36 = load <2 x bfloat>, ptr addrspace(3) %35, align 4
   %37 = getelementptr [2 x i8], ptr addrspace(1) %6, i64 %18
-  %38 = tail call <2 x bfloat> asm sideeffect "mov.u32 $0, $1;\0A\09@$3 ld.global.b32 { $0 }, [ $2 + 0 ];", "=r,r,l,b"(<2 x bfloat> zeroinitializer, ptr addrspace(1) %37, i1 true) #6
+  %38 = load <2 x i16>, ptr addrspace(1) %37, align 4
   tail call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
-  %bc4 = bitcast <2 x bfloat> %38 to <2 x i16>
-  %39 = shufflevector <2 x i16> %bc4, <2 x i16> poison, <1 x i32> zeroinitializer
+  %39 = shufflevector <2 x i16> %38, <2 x i16> poison, <1 x i32> zeroinitializer
   store <1 x i16> %39, ptr addrspace(3) %25, align 2
-  %40 = shufflevector <2 x i16> %bc4, <2 x i16> poison, <1 x i32> <i32 1>
+  %40 = shufflevector <2 x i16> %38, <2 x i16> poison, <1 x i32> <i32 1>
   store <1 x i16> %40, ptr addrspace(3) %28, align 2
   tail call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
   %41 = load <2 x bfloat>, ptr addrspace(3) %35, align 4
@@ -242,11 +240,11 @@ attributes #4 = { "disable-tail-calls"="false" "frame-pointer"="all" "less-preci
 attributes #5 = { mustprogress nocallback nocreateundeforpoison nofree nosync nounwind willreturn memory(none) }
 attributes #6 = { nounwind }
 
-!llvm.module.flags = !{!61, !62}
-!llvm.ident = !{!63}
-!nvvmir.version = !{!64}
+!llvm.module.flags = !{!58, !59}
+!llvm.ident = !{!60}
+!nvvmir.version = !{!61}
 
-!61 = !{i32 2, !"Debug Info Version", i32 3}
-!62 = !{i32 4, !"nvvm-reflect-ftz", i32 1}
-!63 = !{!"clang version 3.8.0 (tags/RELEASE_380/final)"}
-!64 = !{i32 2, i32 0}
+!58 = !{i32 2, !"Debug Info Version", i32 3}
+!59 = !{i32 4, !"nvvm-reflect-ftz", i32 1}
+!60 = !{!"clang version 3.8.0 (tags/RELEASE_380/final)"}
+!61 = !{i32 2, i32 0}
