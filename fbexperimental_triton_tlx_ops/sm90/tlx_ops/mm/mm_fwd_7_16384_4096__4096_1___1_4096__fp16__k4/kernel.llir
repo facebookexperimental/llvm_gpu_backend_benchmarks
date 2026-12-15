@@ -14,8 +14,8 @@ define ptx_kernel void @_small_k_kernel(ptr byval([128 x i8]) align 64 "nvvm.gri
   %29 = lshr i32 %28, 5
   %30 = tail call i32 @llvm.nvvm.shfl.sync.idx.i32(i32 -1, i32 %29, i32 0, i32 31)
   %31 = tail call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
-  %32 = add i32 %21, 15
-  %33 = sdiv i32 %32, 16
+  %32 = add i32 %21, 31
+  %33 = sdiv i32 %32, 32
   %34 = add i32 %22, 31
   %35 = sdiv i32 %34, 32
   %36 = shl nsw i32 %35, 3
@@ -31,134 +31,147 @@ define ptx_kernel void @_small_k_kernel(ptr byval([128 x i8]) align 64 "nvvm.gri
   %43 = mul i32 %42, %.frozen27
   %.decomposed28 = sub i32 %.decomposed, %43
   %44 = add i32 %.decomposed28, %38
-  %45 = shl i32 %44, 4
+  %45 = shl i32 %44, 5
   %46 = shl i32 %42, 5
   %47 = add i32 %23, 127
-  %48 = lshr i32 %47, 7
-  %49 = icmp sgt i32 %47, 127
-  br i1 %49, label %.lr.ph, label %.._crit_edge_crit_edge
+  %48 = sdiv i32 %47, 128
+  %49 = icmp eq i32 %29, 0
+  %50 = tail call { i32, i1 } @llvm.nvvm.elect.sync(i32 -1)
+  %51 = extractvalue { i32, i1 } %50, 1
+  %52 = and i1 %49, %51
+  tail call void asm sideeffect "@$0 mbarrier.init.shared::cta.b64 [$1], 4;", "b,r"(i1 %52, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65536)) #9
+  tail call void asm sideeffect "@$0 mbarrier.init.shared::cta.b64 [$1], 4;", "b,r"(i1 %52, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65544)) #9
+  tail call void asm sideeffect "@$0 mbarrier.init.shared::cta.b64 [$1], 4;", "b,r"(i1 %52, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65552)) #9
+  tail call void asm sideeffect "@$0 mbarrier.init.shared::cta.b64 [$1], 4;", "b,r"(i1 %52, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65560)) #9
+  %53 = icmp sgt i32 %47, 127
+  tail call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
+  %54 = and i32 %28, 127
+  %55 = icmp eq i32 %54, 0
+  %56 = and i1 %55, %53
+  tail call void asm sideeffect "@$0 mbarrier.arrive.expect_tx.shared::cta.b64 _, [$1], 16384;", "b,r"(i1 %56, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65536)) #9
+  tail call void asm sideeffect "@$0 mbarrier.arrive.shared::cta.b64 _, [$1], 3;", "b,r"(i1 %56, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65536)) #9
+  tail call void @llvm.nvvm.fence.proxy.async.shared_cta()
+  %57 = and i1 %53, %51
+  %58 = icmp samesign ult i32 %54, 64
+  %59 = and i1 %58, %57
+  %60 = and i32 %30, 1
+  %61 = shl nuw nsw i32 %60, 11
+  %62 = getelementptr [2 x i8], ptr addrspace(3) @global_smem, i32 %61
+  %63 = shl nuw nsw i32 %60, 6
+  call void asm sideeffect "@$0 cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [$1], [$2, {$3, $4}], [$5];", "b,r,l,r,r,r"(i1 %59, ptr addrspace(3) %62, ptr nonnull %0, i32 %63, i32 %45, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65536)) #9
+  %64 = getelementptr [2 x i8], ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 32768), i32 %61
+  call void asm sideeffect "@$0 cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [$1], [$2, {$3, $4}], [$5];", "b,r,l,r,r,r"(i1 %59, ptr addrspace(3) %64, ptr nonnull %5, i32 %63, i32 %46, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65536)) #9
+  %65 = icmp sgt i32 %47, 255
+  call void @llvm.nvvm.bar.warp.sync(i32 -1)
+  %66 = and i32 %28, 31
+  %67 = icmp eq i32 %66, 0
+  %68 = and i1 %67, %65
+  call void asm sideeffect "@$0 mbarrier.arrive.expect_tx.shared::cta.b64 _, [$1], 4096;", "b,r"(i1 %68, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65544)) #9
+  %69 = and i1 %65, %51
+  %70 = and i1 %58, %69
+  %71 = getelementptr [2 x i8], ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 8192), i32 %61
+  %72 = or disjoint i32 %63, 128
+  call void asm sideeffect "@$0 cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [$1], [$2, {$3, $4}], [$5];", "b,r,l,r,r,r"(i1 %70, ptr addrspace(3) %71, ptr nonnull %0, i32 %72, i32 %45, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65544)) #9
+  %73 = getelementptr [2 x i8], ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 40960), i32 %61
+  call void asm sideeffect "@$0 cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [$1], [$2, {$3, $4}], [$5];", "b,r,l,r,r,r"(i1 %70, ptr addrspace(3) %73, ptr nonnull %5, i32 %72, i32 %46, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65544)) #9
+  %74 = icmp sgt i32 %47, 383
+  call void @llvm.nvvm.bar.warp.sync(i32 -1)
+  %75 = and i1 %67, %74
+  call void asm sideeffect "@$0 mbarrier.arrive.expect_tx.shared::cta.b64 _, [$1], 4096;", "b,r"(i1 %75, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65552)) #9
+  %76 = and i1 %74, %51
+  %77 = and i1 %58, %76
+  %78 = getelementptr [2 x i8], ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 16384), i32 %61
+  %79 = or disjoint i32 %63, 256
+  call void asm sideeffect "@$0 cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [$1], [$2, {$3, $4}], [$5];", "b,r,l,r,r,r"(i1 %77, ptr addrspace(3) %78, ptr nonnull %0, i32 %79, i32 %45, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65552)) #9
+  %80 = getelementptr [2 x i8], ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 49152), i32 %61
+  call void asm sideeffect "@$0 cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [$1], [$2, {$3, $4}], [$5];", "b,r,l,r,r,r"(i1 %77, ptr addrspace(3) %80, ptr nonnull %5, i32 %79, i32 %46, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65552)) #9
+  %81 = icmp sgt i32 %47, 511
+  call void @llvm.nvvm.bar.warp.sync(i32 -1)
+  %82 = and i1 %67, %81
+  call void asm sideeffect "@$0 mbarrier.arrive.expect_tx.shared::cta.b64 _, [$1], 4096;", "b,r"(i1 %82, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65560)) #9
+  %83 = and i1 %81, %51
+  %84 = and i1 %58, %83
+  %85 = getelementptr [2 x i8], ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 24576), i32 %61
+  %86 = or disjoint i32 %63, 384
+  call void asm sideeffect "@$0 cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [$1], [$2, {$3, $4}], [$5];", "b,r,l,r,r,r"(i1 %84, ptr addrspace(3) %85, ptr nonnull %0, i32 %86, i32 %45, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65560)) #9
+  %87 = getelementptr [2 x i8], ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 57344), i32 %61
+  call void asm sideeffect "@$0 cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [$1], [$2, {$3, $4}], [$5];", "b,r,l,r,r,r"(i1 %84, ptr addrspace(3) %87, ptr nonnull %5, i32 %86, i32 %46, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65560)) #9
+  %invariant.op = or disjoint i32 %63, 512
+  br i1 %53, label %.lr.ph, label %.._crit_edge_crit_edge
 
 .._crit_edge_crit_edge:                           ; preds = %27
-  %.pre = shl nuw nsw i32 %28, 6
-  %.pre3 = shl nuw nsw i32 %28, 1
+  %.pre = shl nuw nsw i32 %28, 1
   br label %._crit_edge
 
 .lr.ph:                                           ; preds = %27
-  %50 = icmp eq i32 %29, 0
-  %51 = and i32 %28, 63
-  %52 = icmp eq i32 %51, 0
-  %53 = and i32 %30, 1
-  %.idx = shl nuw nsw i32 %53, 11
-  %54 = getelementptr i8, ptr addrspace(3) @global_smem, i32 %.idx
-  %55 = shl nuw nsw i32 %53, 6
-  %56 = shl nuw nsw i32 %28, 7
-  %57 = and i32 %56, 1920
-  %58 = and i32 %28, 7
-  %59 = shl nuw nsw i32 %58, 4
-  %60 = and i32 %28, 16
-  %61 = or disjoint i32 %57, %59
-  %62 = xor i32 %61, %60
-  %63 = getelementptr inbounds nuw i8, ptr addrspace(3) @global_smem, i32 %62
-  %64 = getelementptr inbounds nuw i8, ptr addrspace(3) %63, i32 2048
-  %65 = xor i32 %62, 32
-  %66 = getelementptr inbounds nuw i8, ptr addrspace(3) @global_smem, i32 %65
-  %67 = getelementptr inbounds nuw i8, ptr addrspace(3) %66, i32 2048
-  %68 = xor i32 %62, 64
-  %69 = getelementptr inbounds nuw i8, ptr addrspace(3) @global_smem, i32 %68
-  %70 = getelementptr inbounds nuw i8, ptr addrspace(3) %69, i32 2048
-  %71 = xor i32 %62, 96
-  %72 = getelementptr inbounds nuw i8, ptr addrspace(3) @global_smem, i32 %71
-  %73 = getelementptr inbounds nuw i8, ptr addrspace(3) %72, i32 2048
-  %.idx1 = shl nuw nsw i32 %53, 12
-  %74 = getelementptr i8, ptr addrspace(3) @global_smem, i32 %.idx1
-  %75 = and i32 %28, 48
-  %76 = shl nuw nsw i32 %75, 3
-  %77 = shl nuw nsw i32 %28, 9
-  %78 = and i32 %77, 4096
-  %79 = or disjoint i32 %59, %76
-  %80 = xor i32 %79, %75
-  %81 = or disjoint i32 %80, %78
-  %82 = getelementptr inbounds nuw i8, ptr addrspace(3) @global_smem, i32 %81
-  %83 = getelementptr inbounds nuw i8, ptr addrspace(3) %82, i32 1024
-  %84 = getelementptr inbounds nuw i8, ptr addrspace(3) %82, i32 2048
-  %85 = getelementptr inbounds nuw i8, ptr addrspace(3) %82, i32 3072
-  %86 = xor i32 %81, 576
-  %87 = getelementptr inbounds nuw i8, ptr addrspace(3) @global_smem, i32 %86
-  %88 = getelementptr inbounds nuw i8, ptr addrspace(3) %87, i32 1024
-  %89 = getelementptr inbounds nuw i8, ptr addrspace(3) %87, i32 2048
-  %90 = getelementptr inbounds nuw i8, ptr addrspace(3) %87, i32 3072
-  %91 = shl nuw nsw i32 %28, 4
-  %92 = and i32 %91, 1008
-  %93 = xor i32 %92, %75
-  %94 = getelementptr inbounds nuw i8, ptr addrspace(3) @global_smem, i32 %93
-  %95 = getelementptr inbounds nuw i8, ptr addrspace(3) %94, i32 2048
-  %96 = getelementptr inbounds nuw i8, ptr addrspace(3) %94, i32 4096
-  %97 = getelementptr inbounds nuw i8, ptr addrspace(3) %94, i32 6144
-  %98 = xor i32 %93, 1088
-  %99 = getelementptr inbounds nuw i8, ptr addrspace(3) @global_smem, i32 %98
-  %100 = getelementptr inbounds nuw i8, ptr addrspace(3) %99, i32 2048
-  %101 = getelementptr inbounds nuw i8, ptr addrspace(3) %99, i32 4096
-  %102 = getelementptr inbounds nuw i8, ptr addrspace(3) %99, i32 6144
-  %103 = shl nuw nsw i32 %28, 1
-  %104 = and i32 %103, 48
-  %105 = shl nuw nsw i32 %28, 6
-  %106 = and i32 %105, 2048
-  %107 = mul nuw nsw i32 %58, 272
-  %108 = xor i32 %107, %104
-  %109 = or disjoint i32 %108, %106
-  %110 = getelementptr inbounds nuw i8, ptr addrspace(3) @global_smem, i32 %109
-  %111 = getelementptr inbounds nuw i8, ptr addrspace(3) %110, i32 128
-  %112 = getelementptr inbounds nuw i8, ptr addrspace(3) %110, i32 4096
-  %113 = getelementptr inbounds nuw i8, ptr addrspace(3) %110, i32 4224
-  %114 = xor i32 %109, 64
-  %115 = getelementptr inbounds nuw i8, ptr addrspace(3) @global_smem, i32 %114
-  %116 = getelementptr inbounds nuw i8, ptr addrspace(3) %115, i32 128
-  %117 = getelementptr inbounds nuw i8, ptr addrspace(3) %115, i32 4096
-  %118 = getelementptr inbounds nuw i8, ptr addrspace(3) %115, i32 4224
-  br label %119
+  %88 = add nsw i32 %48, -4
+  %89 = and i32 %28, 7
+  %90 = shl nuw nsw i32 %89, 4
+  %91 = shl nuw nsw i32 %28, 1
+  %92 = and i32 %91, 48
+  %93 = shl nuw nsw i32 %28, 5
+  %94 = and i32 %93, 1024
+  %95 = mul nuw nsw i32 %89, 144
+  %96 = xor i32 %95, %92
+  %97 = or disjoint i32 %96, %94
+  %98 = xor i32 %97, 64
+  %99 = shl nuw nsw i32 %28, 7
+  %100 = and i32 %99, 1920
+  %101 = and i32 %28, 16
+  %102 = and i32 %93, 2048
+  %103 = or disjoint i32 %100, %90
+  %104 = xor i32 %103, %101
+  %105 = or disjoint i32 %104, %102
+  %106 = xor i32 %105, 32
+  %107 = xor i32 %105, 64
+  %108 = xor i32 %105, 96
+  br label %109
 
-119:                                              ; preds = %.lr.ph, %119
-  %120 = phi float [ 0.000000e+00, %.lr.ph ], [ %357, %119 ]
-  %121 = phi float [ 0.000000e+00, %.lr.ph ], [ %358, %119 ]
-  %122 = phi float [ 0.000000e+00, %.lr.ph ], [ %359, %119 ]
-  %123 = phi float [ 0.000000e+00, %.lr.ph ], [ %360, %119 ]
-  %124 = phi float [ 0.000000e+00, %.lr.ph ], [ %362, %119 ]
-  %125 = phi float [ 0.000000e+00, %.lr.ph ], [ %363, %119 ]
-  %126 = phi float [ 0.000000e+00, %.lr.ph ], [ %364, %119 ]
-  %127 = phi float [ 0.000000e+00, %.lr.ph ], [ %365, %119 ]
-  %128 = phi i32 [ 0, %.lr.ph ], [ %366, %119 ]
-  %129 = shl nuw nsw i32 %128, 7
-  %130 = call { i32, i1 } @llvm.nvvm.elect.sync(i32 -1)
-  %131 = extractvalue { i32, i1 } %130, 1
-  %132 = and i1 %50, %131
-  call void asm sideeffect "@$0 mbarrier.init.shared::cta.b64 [$1], 1;", "b,r"(i1 %132, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 8192)) #9
-  call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
-  call void asm sideeffect "@$0 mbarrier.arrive.expect_tx.shared::cta.b64 _, [$1], 4096;", "b,r"(i1 %52, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 8192)) #9
-  call void @llvm.nvvm.fence.proxy.async.shared_cta()
-  %133 = or disjoint i32 %129, %55
-  call void asm sideeffect "@$0 cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [$1], [$2, {$3, $4}], [$5];", "b,r,l,r,r,r"(i1 %131, ptr addrspace(3) %54, ptr nonnull %0, i32 %133, i32 %45, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 8192)) #9
-  call void asm sideeffect "\0A{\0A\09.reg .pred complete;\0A\09waitLoop:\0A\09mbarrier.try_wait.parity.shared::cta.b64 complete, [$0], $1;\0A\09@!complete bra.uni waitLoop;\0A}\0A", "r,r"(ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 8192), i32 0) #9
-  call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
-  call void asm sideeffect "@$0 mbarrier.inval.shared::cta.b64 [$1];", "b,r"(i1 %132, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 8192)) #9
-  %134 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) %63)
-  %135 = extractvalue { i32, i32, i32, i32 } %134, 0
-  %136 = extractvalue { i32, i32, i32, i32 } %134, 1
-  %137 = extractvalue { i32, i32, i32, i32 } %134, 2
-  %138 = extractvalue { i32, i32, i32, i32 } %134, 3
+109:                                              ; preds = %.lr.ph, %109
+  %110 = phi i32 [ 0, %.lr.ph ], [ %127, %109 ]
+  %111 = phi i32 [ -1, %.lr.ph ], [ %125, %109 ]
+  %112 = phi i32 [ 3, %.lr.ph ], [ %374, %109 ]
+  %113 = phi float [ 0.000000e+00, %.lr.ph ], [ %363, %109 ]
+  %114 = phi float [ 0.000000e+00, %.lr.ph ], [ %364, %109 ]
+  %115 = phi float [ 0.000000e+00, %.lr.ph ], [ %365, %109 ]
+  %116 = phi float [ 0.000000e+00, %.lr.ph ], [ %366, %109 ]
+  %117 = phi float [ 0.000000e+00, %.lr.ph ], [ %368, %109 ]
+  %118 = phi float [ 0.000000e+00, %.lr.ph ], [ %369, %109 ]
+  %119 = phi float [ 0.000000e+00, %.lr.ph ], [ %370, %109 ]
+  %120 = phi float [ 0.000000e+00, %.lr.ph ], [ %371, %109 ]
+  %121 = phi i32 [ 0, %.lr.ph ], [ %383, %109 ]
+  %122 = icmp slt i32 %121, %88
+  %123 = add i32 %111, 1
+  %124 = icmp sgt i32 %123, 3
+  %125 = select i1 %124, i32 0, i32 %123
+  %126 = zext i1 %124 to i32
+  %127 = xor i32 %110, %126
+  %128 = getelementptr [8 x i8], ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65536), i32 %125
+  call void asm sideeffect "\0A{\0A\09.reg .pred complete;\0A\09waitLoop:\0A\09mbarrier.try_wait.parity.shared::cta.b64 complete, [$0], $1;\0A\09@!complete bra.uni waitLoop;\0A}\0A", "r,r"(ptr addrspace(3) %128, i32 %127) #9
+  %129 = shl i32 %125, 12
+  %130 = getelementptr [2 x i8], ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 32768), i32 %129
+  %131 = getelementptr inbounds nuw i8, ptr addrspace(3) %130, i32 %97
+  %132 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) %131)
+  %133 = extractvalue { i32, i32, i32, i32 } %132, 0
+  %134 = extractvalue { i32, i32, i32, i32 } %132, 1
+  %135 = extractvalue { i32, i32, i32, i32 } %132, 2
+  %136 = extractvalue { i32, i32, i32, i32 } %132, 3
+  %137 = bitcast i32 %133 to <2 x half>
+  %138 = bitcast i32 %134 to <2 x half>
   %139 = bitcast i32 %135 to <2 x half>
   %140 = bitcast i32 %136 to <2 x half>
-  %141 = bitcast i32 %137 to <2 x half>
-  %142 = bitcast i32 %138 to <2 x half>
-  %143 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %64)
-  %144 = extractvalue { i32, i32, i32, i32 } %143, 0
-  %145 = extractvalue { i32, i32, i32, i32 } %143, 1
-  %146 = extractvalue { i32, i32, i32, i32 } %143, 2
-  %147 = extractvalue { i32, i32, i32, i32 } %143, 3
+  %141 = getelementptr inbounds nuw i8, ptr addrspace(3) %131, i32 4096
+  %142 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %141)
+  %143 = extractvalue { i32, i32, i32, i32 } %142, 0
+  %144 = extractvalue { i32, i32, i32, i32 } %142, 1
+  %145 = extractvalue { i32, i32, i32, i32 } %142, 2
+  %146 = extractvalue { i32, i32, i32, i32 } %142, 3
+  %147 = bitcast i32 %143 to <2 x half>
   %148 = bitcast i32 %144 to <2 x half>
   %149 = bitcast i32 %145 to <2 x half>
   %150 = bitcast i32 %146 to <2 x half>
-  %151 = bitcast i32 %147 to <2 x half>
-  %152 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) %66)
+  %151 = getelementptr inbounds nuw i8, ptr addrspace(3) %131, i32 2048
+  %152 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %151)
   %153 = extractvalue { i32, i32, i32, i32 } %152, 0
   %154 = extractvalue { i32, i32, i32, i32 } %152, 1
   %155 = extractvalue { i32, i32, i32, i32 } %152, 2
@@ -167,87 +180,69 @@ define ptx_kernel void @_small_k_kernel(ptr byval([128 x i8]) align 64 "nvvm.gri
   %158 = bitcast i32 %154 to <2 x half>
   %159 = bitcast i32 %155 to <2 x half>
   %160 = bitcast i32 %156 to <2 x half>
-  %161 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %67)
-  %162 = extractvalue { i32, i32, i32, i32 } %161, 0
-  %163 = extractvalue { i32, i32, i32, i32 } %161, 1
-  %164 = extractvalue { i32, i32, i32, i32 } %161, 2
-  %165 = extractvalue { i32, i32, i32, i32 } %161, 3
-  %166 = bitcast i32 %162 to <2 x half>
+  %161 = getelementptr inbounds nuw i8, ptr addrspace(3) %131, i32 6144
+  %162 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %161)
+  %163 = extractvalue { i32, i32, i32, i32 } %162, 0
+  %164 = extractvalue { i32, i32, i32, i32 } %162, 1
+  %165 = extractvalue { i32, i32, i32, i32 } %162, 2
+  %166 = extractvalue { i32, i32, i32, i32 } %162, 3
   %167 = bitcast i32 %163 to <2 x half>
   %168 = bitcast i32 %164 to <2 x half>
   %169 = bitcast i32 %165 to <2 x half>
-  %170 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) %69)
-  %171 = extractvalue { i32, i32, i32, i32 } %170, 0
-  %172 = extractvalue { i32, i32, i32, i32 } %170, 1
-  %173 = extractvalue { i32, i32, i32, i32 } %170, 2
-  %174 = extractvalue { i32, i32, i32, i32 } %170, 3
-  %175 = bitcast i32 %171 to <2 x half>
-  %176 = bitcast i32 %172 to <2 x half>
+  %170 = bitcast i32 %166 to <2 x half>
+  %171 = getelementptr inbounds nuw i8, ptr addrspace(3) %130, i32 %98
+  %172 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) %171)
+  %173 = extractvalue { i32, i32, i32, i32 } %172, 0
+  %174 = extractvalue { i32, i32, i32, i32 } %172, 1
+  %175 = extractvalue { i32, i32, i32, i32 } %172, 2
+  %176 = extractvalue { i32, i32, i32, i32 } %172, 3
   %177 = bitcast i32 %173 to <2 x half>
   %178 = bitcast i32 %174 to <2 x half>
-  %179 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %70)
-  %180 = extractvalue { i32, i32, i32, i32 } %179, 0
-  %181 = extractvalue { i32, i32, i32, i32 } %179, 1
-  %182 = extractvalue { i32, i32, i32, i32 } %179, 2
-  %183 = extractvalue { i32, i32, i32, i32 } %179, 3
-  %184 = bitcast i32 %180 to <2 x half>
-  %185 = bitcast i32 %181 to <2 x half>
-  %186 = bitcast i32 %182 to <2 x half>
+  %179 = bitcast i32 %175 to <2 x half>
+  %180 = bitcast i32 %176 to <2 x half>
+  %181 = getelementptr inbounds nuw i8, ptr addrspace(3) %171, i32 4096
+  %182 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %181)
+  %183 = extractvalue { i32, i32, i32, i32 } %182, 0
+  %184 = extractvalue { i32, i32, i32, i32 } %182, 1
+  %185 = extractvalue { i32, i32, i32, i32 } %182, 2
+  %186 = extractvalue { i32, i32, i32, i32 } %182, 3
   %187 = bitcast i32 %183 to <2 x half>
-  %188 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) %72)
-  %189 = extractvalue { i32, i32, i32, i32 } %188, 0
-  %190 = extractvalue { i32, i32, i32, i32 } %188, 1
-  %191 = extractvalue { i32, i32, i32, i32 } %188, 2
-  %192 = extractvalue { i32, i32, i32, i32 } %188, 3
-  %193 = bitcast i32 %189 to <2 x half>
-  %194 = bitcast i32 %190 to <2 x half>
-  %195 = bitcast i32 %191 to <2 x half>
-  %196 = bitcast i32 %192 to <2 x half>
-  %197 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %73)
-  %198 = extractvalue { i32, i32, i32, i32 } %197, 0
-  %199 = extractvalue { i32, i32, i32, i32 } %197, 1
-  %200 = extractvalue { i32, i32, i32, i32 } %197, 2
-  %201 = extractvalue { i32, i32, i32, i32 } %197, 3
-  %202 = bitcast i32 %198 to <2 x half>
-  %203 = bitcast i32 %199 to <2 x half>
-  %204 = bitcast i32 %200 to <2 x half>
-  %205 = bitcast i32 %201 to <2 x half>
-  call void asm sideeffect "@$0 mbarrier.init.shared::cta.b64 [$1], 1;", "b,r"(i1 %132, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 8208)) #9
-  call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
-  call void asm sideeffect "@$0 mbarrier.arrive.expect_tx.shared::cta.b64 _, [$1], 8192;", "b,r"(i1 %52, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 8208)) #9
-  call void @llvm.nvvm.fence.proxy.async.shared_cta()
-  call void asm sideeffect "@$0 cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [$1], [$2, {$3, $4}], [$5];", "b,r,l,r,r,r"(i1 %131, ptr addrspace(3) %74, ptr nonnull %5, i32 %133, i32 %46, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 8208)) #9
-  call void asm sideeffect "\0A{\0A\09.reg .pred complete;\0A\09waitLoop:\0A\09mbarrier.try_wait.parity.shared::cta.b64 complete, [$0], $1;\0A\09@!complete bra.uni waitLoop;\0A}\0A", "r,r"(ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 8208), i32 0) #9
-  call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
-  call void asm sideeffect "@$0 mbarrier.inval.shared::cta.b64 [$1];", "b,r"(i1 %132, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 8208)) #9
-  %206 = load <4 x i32>, ptr addrspace(3) %82, align 16
-  %207 = load <4 x i32>, ptr addrspace(3) %83, align 16
-  %208 = load <4 x i32>, ptr addrspace(3) %84, align 16
-  %209 = load <4 x i32>, ptr addrspace(3) %85, align 16
-  %210 = load <4 x i32>, ptr addrspace(3) %87, align 16
-  %211 = load <4 x i32>, ptr addrspace(3) %88, align 16
-  %212 = load <4 x i32>, ptr addrspace(3) %89, align 16
-  %213 = load <4 x i32>, ptr addrspace(3) %90, align 16
-  call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
-  store <4 x i32> %206, ptr addrspace(3) %94, align 16
-  store <4 x i32> %207, ptr addrspace(3) %95, align 16
-  store <4 x i32> %208, ptr addrspace(3) %96, align 16
-  store <4 x i32> %209, ptr addrspace(3) %97, align 16
-  store <4 x i32> %210, ptr addrspace(3) %99, align 16
-  store <4 x i32> %211, ptr addrspace(3) %100, align 16
-  store <4 x i32> %212, ptr addrspace(3) %101, align 16
-  store <4 x i32> %213, ptr addrspace(3) %102, align 16
-  call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
-  %214 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) %110)
-  %215 = extractvalue { i32, i32, i32, i32 } %214, 0
-  %216 = extractvalue { i32, i32, i32, i32 } %214, 1
-  %217 = extractvalue { i32, i32, i32, i32 } %214, 2
-  %218 = extractvalue { i32, i32, i32, i32 } %214, 3
+  %188 = bitcast i32 %184 to <2 x half>
+  %189 = bitcast i32 %185 to <2 x half>
+  %190 = bitcast i32 %186 to <2 x half>
+  %191 = getelementptr inbounds nuw i8, ptr addrspace(3) %171, i32 2048
+  %192 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %191)
+  %193 = extractvalue { i32, i32, i32, i32 } %192, 0
+  %194 = extractvalue { i32, i32, i32, i32 } %192, 1
+  %195 = extractvalue { i32, i32, i32, i32 } %192, 2
+  %196 = extractvalue { i32, i32, i32, i32 } %192, 3
+  %197 = bitcast i32 %193 to <2 x half>
+  %198 = bitcast i32 %194 to <2 x half>
+  %199 = bitcast i32 %195 to <2 x half>
+  %200 = bitcast i32 %196 to <2 x half>
+  %201 = getelementptr inbounds nuw i8, ptr addrspace(3) %171, i32 6144
+  %202 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %201)
+  %203 = extractvalue { i32, i32, i32, i32 } %202, 0
+  %204 = extractvalue { i32, i32, i32, i32 } %202, 1
+  %205 = extractvalue { i32, i32, i32, i32 } %202, 2
+  %206 = extractvalue { i32, i32, i32, i32 } %202, 3
+  %207 = bitcast i32 %203 to <2 x half>
+  %208 = bitcast i32 %204 to <2 x half>
+  %209 = bitcast i32 %205 to <2 x half>
+  %210 = bitcast i32 %206 to <2 x half>
+  %211 = getelementptr [2 x i8], ptr addrspace(3) @global_smem, i32 %129
+  %212 = getelementptr inbounds nuw i8, ptr addrspace(3) %211, i32 %105
+  %213 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) %212)
+  %214 = extractvalue { i32, i32, i32, i32 } %213, 0
+  %215 = extractvalue { i32, i32, i32, i32 } %213, 1
+  %216 = extractvalue { i32, i32, i32, i32 } %213, 2
+  %217 = extractvalue { i32, i32, i32, i32 } %213, 3
+  %218 = bitcast i32 %214 to <2 x half>
   %219 = bitcast i32 %215 to <2 x half>
   %220 = bitcast i32 %216 to <2 x half>
   %221 = bitcast i32 %217 to <2 x half>
-  %222 = bitcast i32 %218 to <2 x half>
-  %223 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %111)
+  %222 = getelementptr inbounds nuw i8, ptr addrspace(3) %212, i32 4096
+  %223 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %222)
   %224 = extractvalue { i32, i32, i32, i32 } %223, 0
   %225 = extractvalue { i32, i32, i32, i32 } %223, 1
   %226 = extractvalue { i32, i32, i32, i32 } %223, 2
@@ -256,198 +251,231 @@ define ptx_kernel void @_small_k_kernel(ptr byval([128 x i8]) align 64 "nvvm.gri
   %229 = bitcast i32 %225 to <2 x half>
   %230 = bitcast i32 %226 to <2 x half>
   %231 = bitcast i32 %227 to <2 x half>
-  %232 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %112)
-  %233 = extractvalue { i32, i32, i32, i32 } %232, 0
-  %234 = extractvalue { i32, i32, i32, i32 } %232, 1
-  %235 = extractvalue { i32, i32, i32, i32 } %232, 2
-  %236 = extractvalue { i32, i32, i32, i32 } %232, 3
-  %237 = bitcast i32 %233 to <2 x half>
+  %232 = getelementptr inbounds nuw i8, ptr addrspace(3) %211, i32 %106
+  %233 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) %232)
+  %234 = extractvalue { i32, i32, i32, i32 } %233, 0
+  %235 = extractvalue { i32, i32, i32, i32 } %233, 1
+  %236 = extractvalue { i32, i32, i32, i32 } %233, 2
+  %237 = extractvalue { i32, i32, i32, i32 } %233, 3
   %238 = bitcast i32 %234 to <2 x half>
   %239 = bitcast i32 %235 to <2 x half>
   %240 = bitcast i32 %236 to <2 x half>
-  %241 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %113)
-  %242 = extractvalue { i32, i32, i32, i32 } %241, 0
-  %243 = extractvalue { i32, i32, i32, i32 } %241, 1
-  %244 = extractvalue { i32, i32, i32, i32 } %241, 2
-  %245 = extractvalue { i32, i32, i32, i32 } %241, 3
-  %246 = bitcast i32 %242 to <2 x half>
-  %247 = bitcast i32 %243 to <2 x half>
+  %241 = bitcast i32 %237 to <2 x half>
+  %242 = getelementptr inbounds nuw i8, ptr addrspace(3) %232, i32 4096
+  %243 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %242)
+  %244 = extractvalue { i32, i32, i32, i32 } %243, 0
+  %245 = extractvalue { i32, i32, i32, i32 } %243, 1
+  %246 = extractvalue { i32, i32, i32, i32 } %243, 2
+  %247 = extractvalue { i32, i32, i32, i32 } %243, 3
   %248 = bitcast i32 %244 to <2 x half>
   %249 = bitcast i32 %245 to <2 x half>
-  %250 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) %115)
-  %251 = extractvalue { i32, i32, i32, i32 } %250, 0
-  %252 = extractvalue { i32, i32, i32, i32 } %250, 1
-  %253 = extractvalue { i32, i32, i32, i32 } %250, 2
-  %254 = extractvalue { i32, i32, i32, i32 } %250, 3
-  %255 = bitcast i32 %251 to <2 x half>
-  %256 = bitcast i32 %252 to <2 x half>
-  %257 = bitcast i32 %253 to <2 x half>
+  %250 = bitcast i32 %246 to <2 x half>
+  %251 = bitcast i32 %247 to <2 x half>
+  %252 = getelementptr inbounds nuw i8, ptr addrspace(3) %211, i32 %107
+  %253 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) %252)
+  %254 = extractvalue { i32, i32, i32, i32 } %253, 0
+  %255 = extractvalue { i32, i32, i32, i32 } %253, 1
+  %256 = extractvalue { i32, i32, i32, i32 } %253, 2
+  %257 = extractvalue { i32, i32, i32, i32 } %253, 3
   %258 = bitcast i32 %254 to <2 x half>
-  %259 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %116)
-  %260 = extractvalue { i32, i32, i32, i32 } %259, 0
-  %261 = extractvalue { i32, i32, i32, i32 } %259, 1
-  %262 = extractvalue { i32, i32, i32, i32 } %259, 2
-  %263 = extractvalue { i32, i32, i32, i32 } %259, 3
-  %264 = bitcast i32 %260 to <2 x half>
-  %265 = bitcast i32 %261 to <2 x half>
-  %266 = bitcast i32 %262 to <2 x half>
-  %267 = bitcast i32 %263 to <2 x half>
-  %268 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %117)
-  %269 = extractvalue { i32, i32, i32, i32 } %268, 0
-  %270 = extractvalue { i32, i32, i32, i32 } %268, 1
-  %271 = extractvalue { i32, i32, i32, i32 } %268, 2
-  %272 = extractvalue { i32, i32, i32, i32 } %268, 3
-  %273 = bitcast i32 %269 to <2 x half>
-  %274 = bitcast i32 %270 to <2 x half>
-  %275 = bitcast i32 %271 to <2 x half>
-  %276 = bitcast i32 %272 to <2 x half>
-  %277 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %118)
-  %278 = extractvalue { i32, i32, i32, i32 } %277, 0
-  %279 = extractvalue { i32, i32, i32, i32 } %277, 1
-  %280 = extractvalue { i32, i32, i32, i32 } %277, 2
-  %281 = extractvalue { i32, i32, i32, i32 } %277, 3
-  %282 = bitcast i32 %278 to <2 x half>
-  %283 = bitcast i32 %279 to <2 x half>
-  %284 = bitcast i32 %280 to <2 x half>
-  %285 = bitcast i32 %281 to <2 x half>
-  %286 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %139, <2 x half> %140, <2 x half> %141, <2 x half> %142, <2 x half> %219, <2 x half> %220, float %120, float %121, float %122, float %123)
-  %287 = extractvalue { float, float, float, float } %286, 0
-  %288 = extractvalue { float, float, float, float } %286, 1
-  %289 = extractvalue { float, float, float, float } %286, 2
-  %290 = extractvalue { float, float, float, float } %286, 3
-  %291 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %139, <2 x half> %140, <2 x half> %141, <2 x half> %142, <2 x half> %237, <2 x half> %238, float %124, float %125, float %126, float %127)
-  %292 = extractvalue { float, float, float, float } %291, 0
-  %293 = extractvalue { float, float, float, float } %291, 1
-  %294 = extractvalue { float, float, float, float } %291, 2
-  %295 = extractvalue { float, float, float, float } %291, 3
-  %296 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %157, <2 x half> %158, <2 x half> %159, <2 x half> %160, <2 x half> %221, <2 x half> %222, float %287, float %288, float %289, float %290)
-  %297 = extractvalue { float, float, float, float } %296, 0
-  %298 = extractvalue { float, float, float, float } %296, 1
-  %299 = extractvalue { float, float, float, float } %296, 2
-  %300 = extractvalue { float, float, float, float } %296, 3
-  %301 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %157, <2 x half> %158, <2 x half> %159, <2 x half> %160, <2 x half> %239, <2 x half> %240, float %292, float %293, float %294, float %295)
-  %302 = extractvalue { float, float, float, float } %301, 0
-  %303 = extractvalue { float, float, float, float } %301, 1
-  %304 = extractvalue { float, float, float, float } %301, 2
-  %305 = extractvalue { float, float, float, float } %301, 3
-  %306 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %175, <2 x half> %176, <2 x half> %177, <2 x half> %178, <2 x half> %255, <2 x half> %256, float %297, float %298, float %299, float %300)
-  %307 = extractvalue { float, float, float, float } %306, 0
-  %308 = extractvalue { float, float, float, float } %306, 1
-  %309 = extractvalue { float, float, float, float } %306, 2
-  %310 = extractvalue { float, float, float, float } %306, 3
-  %311 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %175, <2 x half> %176, <2 x half> %177, <2 x half> %178, <2 x half> %273, <2 x half> %274, float %302, float %303, float %304, float %305)
-  %312 = extractvalue { float, float, float, float } %311, 0
-  %313 = extractvalue { float, float, float, float } %311, 1
-  %314 = extractvalue { float, float, float, float } %311, 2
-  %315 = extractvalue { float, float, float, float } %311, 3
-  %316 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %193, <2 x half> %194, <2 x half> %195, <2 x half> %196, <2 x half> %257, <2 x half> %258, float %307, float %308, float %309, float %310)
-  %317 = extractvalue { float, float, float, float } %316, 0
-  %318 = extractvalue { float, float, float, float } %316, 1
-  %319 = extractvalue { float, float, float, float } %316, 2
-  %320 = extractvalue { float, float, float, float } %316, 3
-  %321 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %193, <2 x half> %194, <2 x half> %195, <2 x half> %196, <2 x half> %275, <2 x half> %276, float %312, float %313, float %314, float %315)
-  %322 = extractvalue { float, float, float, float } %321, 0
-  %323 = extractvalue { float, float, float, float } %321, 1
-  %324 = extractvalue { float, float, float, float } %321, 2
-  %325 = extractvalue { float, float, float, float } %321, 3
-  %326 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %148, <2 x half> %149, <2 x half> %150, <2 x half> %151, <2 x half> %228, <2 x half> %229, float %317, float %318, float %319, float %320)
-  %327 = extractvalue { float, float, float, float } %326, 0
-  %328 = extractvalue { float, float, float, float } %326, 1
-  %329 = extractvalue { float, float, float, float } %326, 2
-  %330 = extractvalue { float, float, float, float } %326, 3
-  %331 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %148, <2 x half> %149, <2 x half> %150, <2 x half> %151, <2 x half> %246, <2 x half> %247, float %322, float %323, float %324, float %325)
-  %332 = extractvalue { float, float, float, float } %331, 0
-  %333 = extractvalue { float, float, float, float } %331, 1
-  %334 = extractvalue { float, float, float, float } %331, 2
-  %335 = extractvalue { float, float, float, float } %331, 3
-  %336 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %166, <2 x half> %167, <2 x half> %168, <2 x half> %169, <2 x half> %230, <2 x half> %231, float %327, float %328, float %329, float %330)
-  %337 = extractvalue { float, float, float, float } %336, 0
-  %338 = extractvalue { float, float, float, float } %336, 1
-  %339 = extractvalue { float, float, float, float } %336, 2
-  %340 = extractvalue { float, float, float, float } %336, 3
-  %341 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %166, <2 x half> %167, <2 x half> %168, <2 x half> %169, <2 x half> %248, <2 x half> %249, float %332, float %333, float %334, float %335)
-  %342 = extractvalue { float, float, float, float } %341, 0
-  %343 = extractvalue { float, float, float, float } %341, 1
-  %344 = extractvalue { float, float, float, float } %341, 2
-  %345 = extractvalue { float, float, float, float } %341, 3
-  %346 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %184, <2 x half> %185, <2 x half> %186, <2 x half> %187, <2 x half> %264, <2 x half> %265, float %337, float %338, float %339, float %340)
-  %347 = extractvalue { float, float, float, float } %346, 0
-  %348 = extractvalue { float, float, float, float } %346, 1
-  %349 = extractvalue { float, float, float, float } %346, 2
-  %350 = extractvalue { float, float, float, float } %346, 3
-  %351 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %184, <2 x half> %185, <2 x half> %186, <2 x half> %187, <2 x half> %282, <2 x half> %283, float %342, float %343, float %344, float %345)
-  %352 = extractvalue { float, float, float, float } %351, 0
-  %353 = extractvalue { float, float, float, float } %351, 1
-  %354 = extractvalue { float, float, float, float } %351, 2
-  %355 = extractvalue { float, float, float, float } %351, 3
-  %356 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %202, <2 x half> %203, <2 x half> %204, <2 x half> %205, <2 x half> %266, <2 x half> %267, float %347, float %348, float %349, float %350)
-  %357 = extractvalue { float, float, float, float } %356, 0
-  %358 = extractvalue { float, float, float, float } %356, 1
-  %359 = extractvalue { float, float, float, float } %356, 2
-  %360 = extractvalue { float, float, float, float } %356, 3
-  %361 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %202, <2 x half> %203, <2 x half> %204, <2 x half> %205, <2 x half> %284, <2 x half> %285, float %352, float %353, float %354, float %355)
-  %362 = extractvalue { float, float, float, float } %361, 0
-  %363 = extractvalue { float, float, float, float } %361, 1
-  %364 = extractvalue { float, float, float, float } %361, 2
-  %365 = extractvalue { float, float, float, float } %361, 3
-  %366 = add nuw nsw i32 %128, 1
-  %exitcond.not = icmp eq i32 %366, %48
-  br i1 %exitcond.not, label %._crit_edge.loopexit, label %119
+  %259 = bitcast i32 %255 to <2 x half>
+  %260 = bitcast i32 %256 to <2 x half>
+  %261 = bitcast i32 %257 to <2 x half>
+  %262 = getelementptr inbounds nuw i8, ptr addrspace(3) %252, i32 4096
+  %263 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %262)
+  %264 = extractvalue { i32, i32, i32, i32 } %263, 0
+  %265 = extractvalue { i32, i32, i32, i32 } %263, 1
+  %266 = extractvalue { i32, i32, i32, i32 } %263, 2
+  %267 = extractvalue { i32, i32, i32, i32 } %263, 3
+  %268 = bitcast i32 %264 to <2 x half>
+  %269 = bitcast i32 %265 to <2 x half>
+  %270 = bitcast i32 %266 to <2 x half>
+  %271 = bitcast i32 %267 to <2 x half>
+  %272 = getelementptr inbounds nuw i8, ptr addrspace(3) %211, i32 %108
+  %273 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) %272)
+  %274 = extractvalue { i32, i32, i32, i32 } %273, 0
+  %275 = extractvalue { i32, i32, i32, i32 } %273, 1
+  %276 = extractvalue { i32, i32, i32, i32 } %273, 2
+  %277 = extractvalue { i32, i32, i32, i32 } %273, 3
+  %278 = bitcast i32 %274 to <2 x half>
+  %279 = bitcast i32 %275 to <2 x half>
+  %280 = bitcast i32 %276 to <2 x half>
+  %281 = bitcast i32 %277 to <2 x half>
+  %282 = getelementptr inbounds nuw i8, ptr addrspace(3) %272, i32 4096
+  %283 = call { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) nonnull %282)
+  %284 = extractvalue { i32, i32, i32, i32 } %283, 0
+  %285 = extractvalue { i32, i32, i32, i32 } %283, 1
+  %286 = extractvalue { i32, i32, i32, i32 } %283, 2
+  %287 = extractvalue { i32, i32, i32, i32 } %283, 3
+  %288 = bitcast i32 %284 to <2 x half>
+  %289 = bitcast i32 %285 to <2 x half>
+  %290 = bitcast i32 %286 to <2 x half>
+  %291 = bitcast i32 %287 to <2 x half>
+  %292 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %218, <2 x half> %219, <2 x half> %220, <2 x half> %221, <2 x half> %137, <2 x half> %138, float %113, float %114, float %115, float %116)
+  %293 = extractvalue { float, float, float, float } %292, 0
+  %294 = extractvalue { float, float, float, float } %292, 1
+  %295 = extractvalue { float, float, float, float } %292, 2
+  %296 = extractvalue { float, float, float, float } %292, 3
+  %297 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %218, <2 x half> %219, <2 x half> %220, <2 x half> %221, <2 x half> %157, <2 x half> %158, float %117, float %118, float %119, float %120)
+  %298 = extractvalue { float, float, float, float } %297, 0
+  %299 = extractvalue { float, float, float, float } %297, 1
+  %300 = extractvalue { float, float, float, float } %297, 2
+  %301 = extractvalue { float, float, float, float } %297, 3
+  %302 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %238, <2 x half> %239, <2 x half> %240, <2 x half> %241, <2 x half> %139, <2 x half> %140, float %293, float %294, float %295, float %296)
+  %303 = extractvalue { float, float, float, float } %302, 0
+  %304 = extractvalue { float, float, float, float } %302, 1
+  %305 = extractvalue { float, float, float, float } %302, 2
+  %306 = extractvalue { float, float, float, float } %302, 3
+  %307 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %238, <2 x half> %239, <2 x half> %240, <2 x half> %241, <2 x half> %159, <2 x half> %160, float %298, float %299, float %300, float %301)
+  %308 = extractvalue { float, float, float, float } %307, 0
+  %309 = extractvalue { float, float, float, float } %307, 1
+  %310 = extractvalue { float, float, float, float } %307, 2
+  %311 = extractvalue { float, float, float, float } %307, 3
+  %312 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %258, <2 x half> %259, <2 x half> %260, <2 x half> %261, <2 x half> %177, <2 x half> %178, float %303, float %304, float %305, float %306)
+  %313 = extractvalue { float, float, float, float } %312, 0
+  %314 = extractvalue { float, float, float, float } %312, 1
+  %315 = extractvalue { float, float, float, float } %312, 2
+  %316 = extractvalue { float, float, float, float } %312, 3
+  %317 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %258, <2 x half> %259, <2 x half> %260, <2 x half> %261, <2 x half> %197, <2 x half> %198, float %308, float %309, float %310, float %311)
+  %318 = extractvalue { float, float, float, float } %317, 0
+  %319 = extractvalue { float, float, float, float } %317, 1
+  %320 = extractvalue { float, float, float, float } %317, 2
+  %321 = extractvalue { float, float, float, float } %317, 3
+  %322 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %278, <2 x half> %279, <2 x half> %280, <2 x half> %281, <2 x half> %179, <2 x half> %180, float %313, float %314, float %315, float %316)
+  %323 = extractvalue { float, float, float, float } %322, 0
+  %324 = extractvalue { float, float, float, float } %322, 1
+  %325 = extractvalue { float, float, float, float } %322, 2
+  %326 = extractvalue { float, float, float, float } %322, 3
+  %327 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %278, <2 x half> %279, <2 x half> %280, <2 x half> %281, <2 x half> %199, <2 x half> %200, float %318, float %319, float %320, float %321)
+  %328 = extractvalue { float, float, float, float } %327, 0
+  %329 = extractvalue { float, float, float, float } %327, 1
+  %330 = extractvalue { float, float, float, float } %327, 2
+  %331 = extractvalue { float, float, float, float } %327, 3
+  %332 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %228, <2 x half> %229, <2 x half> %230, <2 x half> %231, <2 x half> %147, <2 x half> %148, float %323, float %324, float %325, float %326)
+  %333 = extractvalue { float, float, float, float } %332, 0
+  %334 = extractvalue { float, float, float, float } %332, 1
+  %335 = extractvalue { float, float, float, float } %332, 2
+  %336 = extractvalue { float, float, float, float } %332, 3
+  %337 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %228, <2 x half> %229, <2 x half> %230, <2 x half> %231, <2 x half> %167, <2 x half> %168, float %328, float %329, float %330, float %331)
+  %338 = extractvalue { float, float, float, float } %337, 0
+  %339 = extractvalue { float, float, float, float } %337, 1
+  %340 = extractvalue { float, float, float, float } %337, 2
+  %341 = extractvalue { float, float, float, float } %337, 3
+  %342 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %248, <2 x half> %249, <2 x half> %250, <2 x half> %251, <2 x half> %149, <2 x half> %150, float %333, float %334, float %335, float %336)
+  %343 = extractvalue { float, float, float, float } %342, 0
+  %344 = extractvalue { float, float, float, float } %342, 1
+  %345 = extractvalue { float, float, float, float } %342, 2
+  %346 = extractvalue { float, float, float, float } %342, 3
+  %347 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %248, <2 x half> %249, <2 x half> %250, <2 x half> %251, <2 x half> %169, <2 x half> %170, float %338, float %339, float %340, float %341)
+  %348 = extractvalue { float, float, float, float } %347, 0
+  %349 = extractvalue { float, float, float, float } %347, 1
+  %350 = extractvalue { float, float, float, float } %347, 2
+  %351 = extractvalue { float, float, float, float } %347, 3
+  %352 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %268, <2 x half> %269, <2 x half> %270, <2 x half> %271, <2 x half> %187, <2 x half> %188, float %343, float %344, float %345, float %346)
+  %353 = extractvalue { float, float, float, float } %352, 0
+  %354 = extractvalue { float, float, float, float } %352, 1
+  %355 = extractvalue { float, float, float, float } %352, 2
+  %356 = extractvalue { float, float, float, float } %352, 3
+  %357 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %268, <2 x half> %269, <2 x half> %270, <2 x half> %271, <2 x half> %207, <2 x half> %208, float %348, float %349, float %350, float %351)
+  %358 = extractvalue { float, float, float, float } %357, 0
+  %359 = extractvalue { float, float, float, float } %357, 1
+  %360 = extractvalue { float, float, float, float } %357, 2
+  %361 = extractvalue { float, float, float, float } %357, 3
+  %362 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %288, <2 x half> %289, <2 x half> %290, <2 x half> %291, <2 x half> %189, <2 x half> %190, float %353, float %354, float %355, float %356)
+  %363 = extractvalue { float, float, float, float } %362, 0
+  %364 = extractvalue { float, float, float, float } %362, 1
+  %365 = extractvalue { float, float, float, float } %362, 2
+  %366 = extractvalue { float, float, float, float } %362, 3
+  %367 = call { float, float, float, float } @llvm.nvvm.mma.m16n8k16.row.col.f32.f32(<2 x half> %288, <2 x half> %289, <2 x half> %290, <2 x half> %291, <2 x half> %209, <2 x half> %210, float %358, float %359, float %360, float %361)
+  %368 = extractvalue { float, float, float, float } %367, 0
+  %369 = extractvalue { float, float, float, float } %367, 1
+  %370 = extractvalue { float, float, float, float } %367, 2
+  %371 = extractvalue { float, float, float, float } %367, 3
+  %372 = add i32 %112, 1
+  %373 = icmp sgt i32 %372, 3
+  %374 = select i1 %373, i32 0, i32 %372
+  %375 = shl nuw nsw i32 %121, 7
+  %376 = getelementptr [8 x i8], ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65536), i32 %374
+  call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
+  %377 = and i1 %55, %122
+  call void asm sideeffect "@$0 mbarrier.arrive.expect_tx.shared::cta.b64 _, [$1], 16384;", "b,r"(i1 %377, ptr addrspace(3) %376) #9
+  call void asm sideeffect "@$0 mbarrier.arrive.shared::cta.b64 _, [$1], 3;", "b,r"(i1 %377, ptr addrspace(3) %376) #9
+  %378 = shl i32 %374, 12
+  call void @llvm.nvvm.fence.proxy.async.shared_cta()
+  %379 = call { i32, i1 } @llvm.nvvm.elect.sync(i32 -1)
+  %380 = extractvalue { i32, i1 } %379, 1
+  %381 = and i1 %122, %380
+  %382 = and i1 %58, %381
+  %gep = getelementptr [2 x i8], ptr addrspace(3) %62, i32 %378
+  %.reass = add nuw i32 %375, %invariant.op
+  call void asm sideeffect "@$0 cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [$1], [$2, {$3, $4}], [$5];", "b,r,l,r,r,r"(i1 %382, ptr addrspace(3) %gep, ptr nonnull %0, i32 %.reass, i32 %45, ptr addrspace(3) %376) #9
+  %gep3 = getelementptr [2 x i8], ptr addrspace(3) %64, i32 %378
+  call void asm sideeffect "@$0 cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [$1], [$2, {$3, $4}], [$5];", "b,r,l,r,r,r"(i1 %382, ptr addrspace(3) %gep3, ptr nonnull %5, i32 %.reass, i32 %46, ptr addrspace(3) %376) #9
+  %383 = add nuw nsw i32 %121, 1
+  %exitcond.not = icmp eq i32 %383, %48
+  br i1 %exitcond.not, label %._crit_edge.loopexit, label %109
 
-._crit_edge.loopexit:                             ; preds = %119
-  %367 = fptrunc float %357 to half
-  %368 = fptrunc float %358 to half
-  %369 = fptrunc float %359 to half
-  %370 = fptrunc float %360 to half
-  %371 = fptrunc float %362 to half
-  %372 = fptrunc float %363 to half
-  %373 = fptrunc float %364 to half
-  %374 = fptrunc float %365 to half
+._crit_edge.loopexit:                             ; preds = %109
+  %384 = fptrunc float %363 to half
+  %385 = fptrunc float %364 to half
+  %386 = fptrunc float %365 to half
+  %387 = fptrunc float %366 to half
+  %388 = fptrunc float %368 to half
+  %389 = fptrunc float %369 to half
+  %390 = fptrunc float %370 to half
+  %391 = fptrunc float %371 to half
   br label %._crit_edge
 
 ._crit_edge:                                      ; preds = %._crit_edge.loopexit, %.._crit_edge_crit_edge
-  %.pre-phi4 = phi i32 [ %.pre3, %.._crit_edge_crit_edge ], [ %103, %._crit_edge.loopexit ]
-  %.pre-phi = phi i32 [ %.pre, %.._crit_edge_crit_edge ], [ %105, %._crit_edge.loopexit ]
-  %375 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %367, %._crit_edge.loopexit ]
-  %376 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %368, %._crit_edge.loopexit ]
-  %377 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %369, %._crit_edge.loopexit ]
-  %378 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %370, %._crit_edge.loopexit ]
-  %379 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %371, %._crit_edge.loopexit ]
-  %380 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %372, %._crit_edge.loopexit ]
-  %381 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %373, %._crit_edge.loopexit ]
-  %382 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %374, %._crit_edge.loopexit ]
+  %.pre-phi = phi i32 [ %.pre, %.._crit_edge_crit_edge ], [ %91, %._crit_edge.loopexit ]
+  %392 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %384, %._crit_edge.loopexit ]
+  %393 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %385, %._crit_edge.loopexit ]
+  %394 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %386, %._crit_edge.loopexit ]
+  %395 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %387, %._crit_edge.loopexit ]
+  %396 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %388, %._crit_edge.loopexit ]
+  %397 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %389, %._crit_edge.loopexit ]
+  %398 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %390, %._crit_edge.loopexit ]
+  %399 = phi half [ 0.000000e+00, %.._crit_edge_crit_edge ], [ %391, %._crit_edge.loopexit ]
   call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
-  %383 = and i32 %28, 32
-  %384 = and i32 %.pre-phi, 960
-  %385 = shl nuw nsw i32 %28, 3
-  %386 = and i32 %385, 48
-  %387 = and i32 %.pre-phi4, 32
-  %388 = lshr i32 %28, 1
-  %389 = and i32 %388, 16
-  %390 = xor i32 %386, %387
-  %391 = xor i32 %390, %389
-  %392 = getelementptr inbounds nuw i8, ptr addrspace(3) @global_smem, i32 %384
-  %393 = getelementptr inbounds nuw i8, ptr addrspace(3) %392, i32 %391
-  %394 = insertelement <2 x half> poison, half %375, i64 0
-  %395 = insertelement <2 x half> %394, half %376, i64 1
-  %396 = bitcast <2 x half> %395 to i32
-  %397 = insertelement <2 x half> poison, half %377, i64 0
-  %398 = insertelement <2 x half> %397, half %378, i64 1
-  %399 = bitcast <2 x half> %398 to i32
-  %400 = insertelement <2 x half> poison, half %379, i64 0
-  %401 = insertelement <2 x half> %400, half %380, i64 1
-  %402 = bitcast <2 x half> %401 to i32
-  %403 = insertelement <2 x half> poison, half %381, i64 0
-  %404 = insertelement <2 x half> %403, half %382, i64 1
-  %405 = bitcast <2 x half> %404 to i32
-  call void @llvm.nvvm.stmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) %393, i32 %396, i32 %399, i32 %402, i32 %405)
+  %400 = call { i32, i1 } @llvm.nvvm.elect.sync(i32 -1)
+  %401 = extractvalue { i32, i1 } %400, 1
+  %402 = and i1 %49, %401
+  call void asm sideeffect "@$0 mbarrier.inval.shared::cta.b64 [$1];", "b,r"(i1 %402, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65536)) #9
+  call void asm sideeffect "@$0 mbarrier.inval.shared::cta.b64 [$1];", "b,r"(i1 %402, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65544)) #9
+  call void asm sideeffect "@$0 mbarrier.inval.shared::cta.b64 [$1];", "b,r"(i1 %402, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65552)) #9
+  call void asm sideeffect "@$0 mbarrier.inval.shared::cta.b64 [$1];", "b,r"(i1 %402, ptr addrspace(3) getelementptr (i8, ptr addrspace(3) @global_smem, i32 65560)) #9
+  %403 = shl nuw nsw i32 %28, 6
+  %404 = and i32 %403, 960
+  %405 = shl nuw nsw i32 %28, 3
+  %406 = and i32 %405, 48
+  %407 = and i32 %.pre-phi, 32
+  %408 = lshr i32 %28, 1
+  %409 = and i32 %408, 16
+  %410 = shl nuw nsw i32 %28, 4
+  %411 = and i32 %410, 1024
+  %412 = xor i32 %406, %407
+  %413 = xor i32 %412, %409
+  %414 = getelementptr inbounds nuw i8, ptr addrspace(3) @global_smem, i32 %404
+  %415 = getelementptr inbounds nuw i8, ptr addrspace(3) %414, i32 %411
+  %416 = getelementptr inbounds nuw i8, ptr addrspace(3) %415, i32 %413
+  %417 = insertelement <2 x half> poison, half %392, i64 0
+  %418 = insertelement <2 x half> %417, half %393, i64 1
+  %419 = bitcast <2 x half> %418 to i32
+  %420 = insertelement <2 x half> poison, half %394, i64 0
+  %421 = insertelement <2 x half> %420, half %395, i64 1
+  %422 = bitcast <2 x half> %421 to i32
+  %423 = insertelement <2 x half> poison, half %396, i64 0
+  %424 = insertelement <2 x half> %423, half %397, i64 1
+  %425 = bitcast <2 x half> %424 to i32
+  %426 = insertelement <2 x half> poison, half %398, i64 0
+  %427 = insertelement <2 x half> %426, half %399, i64 1
+  %428 = bitcast <2 x half> %427 to i32
+  call void @llvm.nvvm.stmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) %416, i32 %419, i32 %422, i32 %425, i32 %428)
   call void @llvm.nvvm.fence.proxy.async.shared_cta()
   call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
-  %406 = call { i32, i1 } @llvm.nvvm.elect.sync(i32 -1)
-  %407 = extractvalue { i32, i1 } %406, 1
-  %408 = icmp eq i32 %383, 0
-  %409 = and i1 %408, %407
-  call void asm sideeffect "@$0 cp.async.bulk.tensor.2d.global.shared::cta.bulk_group [$1, {$2, $3}], [$4];", "b,l,r,r,r"(i1 %409, ptr nonnull %10, i32 %46, i32 %45, ptr addrspace(3) @global_smem) #9
+  %429 = icmp samesign ult i32 %54, 32
+  %430 = and i1 %429, %401
+  call void asm sideeffect "@$0 cp.async.bulk.tensor.2d.global.shared::cta.bulk_group [$1, {$2, $3}], [$4];", "b,l,r,r,r"(i1 %430, ptr nonnull %10, i32 %46, i32 %45, ptr addrspace(3) @global_smem) #9
   call void @llvm.nvvm.cp.async.bulk.commit.group()
   call void @llvm.nvvm.cp.async.bulk.wait.group(i32 0)
   call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)
@@ -466,17 +494,20 @@ declare noundef range(i32 0, 2147483647) i32 @llvm.nvvm.read.ptx.sreg.ctaid.x() 
 ; Function Attrs: mustprogress nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
 declare i32 @llvm.smin.i32(i32, i32) #4
 
-; Function Attrs: convergent nocallback nounwind
-declare void @llvm.nvvm.barrier.cta.sync.aligned.all(i32) #5
+; Function Attrs: convergent mustprogress nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: readwrite)
+declare { i32, i1 } @llvm.nvvm.elect.sync(i32) #5
 
-; Function Attrs: convergent nocallback nounwind memory(argmem: write)
-declare void @llvm.nvvm.stmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) writeonly captures(none), i32, i32, i32, i32) #6
+; Function Attrs: convergent nocallback nounwind
+declare void @llvm.nvvm.barrier.cta.sync.aligned.all(i32) #6
 
 ; Function Attrs: nocallback nounwind
 declare void @llvm.nvvm.fence.proxy.async.shared_cta() #7
 
-; Function Attrs: convergent mustprogress nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: readwrite)
-declare { i32, i1 } @llvm.nvvm.elect.sync(i32) #8
+; Function Attrs: convergent nocallback nounwind
+declare void @llvm.nvvm.bar.warp.sync(i32) #6
+
+; Function Attrs: convergent nocallback nounwind memory(argmem: write)
+declare void @llvm.nvvm.stmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) writeonly captures(none), i32, i32, i32, i32) #8
 
 ; Function Attrs: nounwind
 declare void @llvm.nvvm.cp.async.bulk.commit.group() #9
@@ -488,14 +519,14 @@ declare void @llvm.nvvm.cp.async.bulk.wait.group(i32 immarg) #9
 declare { i32, i32, i32, i32 } @llvm.nvvm.ldmatrix.sync.aligned.m8n8.x4.b16.p3(ptr addrspace(3) readonly captures(none)) #10
 
 attributes #0 = { convergent nocallback nofree nounwind memory(none) }
-attributes #1 = { nounwind "nvvm.reqntid"="64" }
+attributes #1 = { nounwind "nvvm.reqntid"="128" }
 attributes #2 = { mustprogress nocallback nofree nosync nounwind speculatable willreturn memory(none) }
 attributes #3 = { convergent nocallback nounwind memory(inaccessiblemem: readwrite) }
 attributes #4 = { mustprogress nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
-attributes #5 = { convergent nocallback nounwind }
-attributes #6 = { convergent nocallback nounwind memory(argmem: write) }
+attributes #5 = { convergent mustprogress nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: readwrite) }
+attributes #6 = { convergent nocallback nounwind }
 attributes #7 = { nocallback nounwind }
-attributes #8 = { convergent mustprogress nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: readwrite) }
+attributes #8 = { convergent nocallback nounwind memory(argmem: write) }
 attributes #9 = { nounwind }
 attributes #10 = { convergent nocallback nofree nounwind memory(argmem: read) }
 
