@@ -29,3 +29,17 @@ def run_exporter(main: Callable[[], int]) -> int:
     except SelectionUnavailable as error:
         logger.error("Selection unavailable: %s", error)
         return EXIT_SELECTION_UNAVAILABLE
+
+
+def export_exit_status(failures: list[dict]) -> int:
+    """Nonzero when a ready recipe recorded a failure.
+
+    The driver only keeps a recipe's baseline when its export command
+    exits nonzero, so recording a failure in the manifest isn't
+    enough. Provisional and skipped records are expected outcomes.
+    """
+    return (
+        1
+        if any(f.get("status") not in ("provisional", "skipped") for f in failures)
+        else 0
+    )
