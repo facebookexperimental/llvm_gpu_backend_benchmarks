@@ -194,6 +194,7 @@ def describe_compiled(kernel) -> dict:
                 "num_ctas",
                 "num_stages",
                 "cluster_dims",
+                "ctas_per_cga",
             ):
                 try:
                     info[attr] = _jsonable(getattr(metadata, attr))
@@ -308,6 +309,7 @@ def _launch_block(compiled) -> dict:
         "num_warps",
         "num_ctas",
         "cluster_dims",
+        "ctas_per_cga",
         "shared",
         "global_scratch_size",
         "profile_scratch_size",
@@ -445,6 +447,10 @@ def _snapshot_int_values(session, jit_fn, args, kwargs, copy: bool) -> dict:
     try:
         for name, value, is_const in bind_launch_args(jit_fn, args, kwargs):
             if is_const or not _is_tensor(value):
+                continue
+            if str(name).lower().endswith(("_ptrs", "_pointers")):
+                # Pointer tables hold addresses from this process; replaying
+                # the recorded values would dereference stale pointers.
                 continue
             dtype = str(value.dtype).split(".")[-1]
             if (

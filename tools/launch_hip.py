@@ -34,14 +34,33 @@ SEED = 0
 _SIG_RE = re.compile(
     r"define (?:amdgpu_kernel|ptx_kernel) void @([a-zA-Z_][a-zA-Z0-9_]*)\("
 )
-_WARP_SIZE = 64
+# gfx1250 (CDNA5) has 32-lane waves; gfx942/gfx950 have 64.
+_WARP_SIZES = {"gfx942": 64, "gfx950": 64, "gfx1250": 32}
+
+
+def warp_size_for_arch(arch: str) -> int:
+    """Lanes per wave for a replay arch (raises ValueError when unknown)."""
+    try:
+        return _WARP_SIZES[arch]
+    except KeyError:
+        raise ValueError(f"unknown warp size for arch {arch!r}") from None
+
+
+_EXTERNAL_SMEM_RE = re.compile(r"@global_smem = external[^\n]*addrspace\(3\)")
 
 
 # Triton 3.10+ allocates all AMD LDS statically (block["shared"] is already
 # in the HSACO), so replay requests 0 dynamic LDS. Older captures still need
 # the recorded shared size passed through.
-def dynamic_shared_bytes(triton_version: str, block: dict) -> int:
-    """Dynamic LDS bytes to pass to hipModuleLaunchKernel."""
+def dynamic_shared_bytes(triton_version: str, block: dict, llir: str = "") -> int:
+    """Dynamic LDS bytes to pass to hipModuleLaunchKernel.
+
+    The LLIR decides when it is available: an external @global_smem is
+    dynamic however new the backend that recompiles it is (the HSACO's
+    group segment stays 0), while a sized one is already static.
+    """
+    if "@global_smem" in llir:
+        return int(block.get("shared") or 0) if _EXTERNAL_SMEM_RE.search(llir) else 0
     try:
         major, minor, *_ = triton_version.split(".")
         if (int(major), int(minor)) < (3, 10):
@@ -147,8 +166,17 @@ def drop_specialized_args(
     if len(sig) >= 2 and sig[-1][0] == "ptr" and sig[-2][0] == "ptr":
         sizes.add(len(sig) - 2)
     without_ones = [rec for i, rec in enumerate(kept) if i not in set(ones)]
+    # A do_not_specialize int can also be 1 (NUM_HEADS=1 beside unit
+    # strides): then only the stride-named ones were compiled in.
+    stride_ones = {
+        i
+        for i in ones
+        if str(kept[i].get("name", "")).lower().startswith(("stride", "stride_"))
+        or "_stride" in str(kept[i].get("name", "")).lower()
+    }
+    without_stride_ones = [rec for i, rec in enumerate(kept) if i not in stride_ones]
     # Prefer reading the record as-is over dropping int args equal to 1.
-    for candidate in (kept, without_ones):
+    for candidate in (kept, without_ones, without_stride_ones):
         if any(
             len(candidate) == n_params
             and all(
@@ -242,6 +270,22 @@ def validate_launch(launch: dict | None, sig: list[tuple[str, int]]) -> list[str
     return problems
 
 
+_CLUSTER_RE = re.compile(r'"amdgpu-cluster-dims"="(\d+),(\d+),(\d+)"')
+
+
+def cluster_dims_for_launch(launch: dict, llir: str) -> tuple[int, int, int]:
+    """AMD workgroup-cluster dims: recorded ctas_per_cga, else the LLIR
+    amdgpu-cluster-dims attribute older captures did not record."""
+    recorded = (launch.get("block") or {}).get("ctas_per_cga")
+    if recorded is not None:
+        dims = tuple(int(v) for v in recorded)
+        if len(dims) == 3 and all(v >= 1 for v in dims):
+            return dims  # type: ignore[return-value]
+        raise ValueError(f"bad ctas_per_cga {recorded!r}")
+    m = _CLUSTER_RE.search(llir)
+    return tuple(int(v) for v in m.groups()) if m else (1, 1, 1)  # type: ignore[return-value]
+
+
 def make_arg_ptrs(
     arg_values: list, sig: list[tuple[str, int]]
 ) -> tuple[list, ctypes.Array]:
@@ -330,6 +374,9 @@ def _hip():
         ctypes.c_void_p,
     ]
     lib.hipModuleLaunchKernel.restype = ctypes.c_int
+    if hasattr(lib, "hipDrvLaunchKernelEx"):
+        lib.hipDrvLaunchKernelEx.argtypes = [ctypes.c_void_p] * 4
+        lib.hipDrvLaunchKernelEx.restype = ctypes.c_int
     lib.hipGetErrorString.argtypes = [ctypes.c_int]
     lib.hipGetErrorString.restype = ctypes.c_char_p
     return lib
@@ -353,6 +400,12 @@ _DTYPE_CTORS = {
     "int64": "long",
     "bool": "bool",
     "uint8": "uint8",
+    # Packed FP8 operands replay as bytes: the kernel only sees a pointer,
+    # and torch has no portable randn for these dtypes.
+    "float8_e4m3fn": "uint8",
+    "float8_e5m2": "uint8",
+    "float8_e4m3fnuz": "uint8",
+    "float8_e5m2fnuz": "uint8",
 }
 
 
@@ -446,12 +499,62 @@ def _scratch_ptrs(torch, launch: dict, n_scratch: int) -> list:
     device = launch.get("device") or "cuda"
     ptrs = []
     for key in ("global_scratch_size", "profile_scratch_size")[:n_scratch]:
-        size = int(block.get(key) or 0)
+        # Triton's driver allocates scratch per program, not per launch.
+        grid = launch.get("grid") or [1, 1, 1]
+        size = int(block.get(key) or 0) * int(grid[0]) * int(grid[1]) * int(grid[2])
         if size > 0:
             ptrs.append(torch.zeros((size,), dtype=torch.int8, device=device))
         else:
             ptrs.append(0)
     return ptrs
+
+
+class _HipLaunchAttribute(ctypes.Structure):
+    _fields_ = [
+        ("id", ctypes.c_int),
+        ("pad", ctypes.c_char * 4),
+        ("val", ctypes.c_char * 64),
+    ]
+
+
+class _HipLaunchConfig(ctypes.Structure):
+    _fields_ = [
+        ("gridDimX", ctypes.c_uint),
+        ("gridDimY", ctypes.c_uint),
+        ("gridDimZ", ctypes.c_uint),
+        ("blockDimX", ctypes.c_uint),
+        ("blockDimY", ctypes.c_uint),
+        ("blockDimZ", ctypes.c_uint),
+        ("sharedMemBytes", ctypes.c_uint),
+        ("hStream", ctypes.c_void_p),
+        ("attrs", ctypes.POINTER(_HipLaunchAttribute)),
+        ("numAttrs", ctypes.c_uint),
+    ]
+
+
+def _cluster_launch_config(cluster, gx, gy, gz, threads, shared, stream):
+    """(HIP_LAUNCH_CONFIG, attrs) for a clustered launch, else (None, None).
+
+    Mirrors Triton's AMD driver: the public grid counts physical CTAs and
+    hipDrvLaunchKernelEx carries the cluster dimensions as an attribute.
+    Callers keep attrs alive through the launch.
+    """
+    if tuple(cluster) == (1, 1, 1):
+        return None, None
+    if gx % cluster[0] or gy % cluster[1] or gz % cluster[2]:
+        raise ValueError(f"grid {(gx, gy, gz)} not divisible by cluster {cluster}")
+    attrs = (_HipLaunchAttribute * 2)()
+    attrs[0].id = 4  # hipLaunchAttributeClusterDimension
+    ctypes.memmove(
+        ctypes.addressof(attrs[0]) + _HipLaunchAttribute.val.offset,
+        (ctypes.c_uint * 3)(*cluster),
+        12,
+    )
+    attrs[1].id = 2  # hipLaunchAttributeCooperative; zeroed val = False
+    cfg = _HipLaunchConfig(
+        gx, gy, gz, threads, 1, 1, shared, ctypes.c_void_p(stream), attrs, 2
+    )
+    return cfg, attrs
 
 
 def launch_case(
@@ -522,14 +625,36 @@ def launch_case(
         buffers, arg_array = make_arg_ptrs(values, sig)
         gx, gy, gz = (int(v) for v in launch["grid"])
         block = launch["block"]
-        threads = int(block["num_warps"]) * _WARP_SIZE
+        threads = int(block["num_warps"]) * warp_size_for_arch(arch)
         triton_version = (compile_info.get("provenance") or {}).get(
             "triton_version"
         ) or ""
-        shared = dynamic_shared_bytes(triton_version, block)
+        shared = dynamic_shared_bytes(triton_version, block, llir)
+        cluster = cluster_dims_for_launch(launch, llir)
+        launch_cfg, attrs = _cluster_launch_config(
+            cluster,
+            gx,
+            gy,
+            gz,
+            threads,
+            shared,
+            torch.cuda.current_stream().cuda_stream,
+        )
         stream = torch.cuda.current_stream().cuda_stream
 
         def _fire():
+            if launch_cfg is not None:
+                _check(
+                    hip,
+                    hip.hipDrvLaunchKernelEx(
+                        ctypes.byref(launch_cfg),
+                        func,
+                        ctypes.cast(arg_array, ctypes.c_void_p),
+                        None,
+                    ),
+                    "cluster launch",
+                )
+                return
             _check(
                 hip,
                 hip.hipModuleLaunchKernel(
