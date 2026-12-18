@@ -689,6 +689,7 @@ class LaunchCaseTest(unittest.TestCase):
         llir: str,
         block: dict,
         provenance: dict | None = None,
+        codegen_options: dict | None = None,
     ) -> None:
         with open(os.path.join(tmp, "kernel.llir"), "w") as f:
             f.write(llir)
@@ -702,6 +703,8 @@ class LaunchCaseTest(unittest.TestCase):
         }
         if provenance is not None:
             compile_info["provenance"] = provenance
+        if codegen_options is not None:
+            compile_info["compile"] = {"codegen_options": codegen_options}
         with open(os.path.join(tmp, "compile.json"), "w") as f:
             json.dump(compile_info, f)
 
@@ -733,11 +736,12 @@ class LaunchCaseTest(unittest.TestCase):
         block: dict | None = None,
         collect: bool = False,
         provenance: dict | None = None,
+        codegen_options: dict | None = None,
     ):
         built = []
 
-        def _fake_build(llir: str, arch: str):
-            built.append((llir, arch))
+        def _fake_build(llir: str, arch: str, recorded: dict | None = None):
+            built.append((llir, arch, recorded))
             self.assertIn("my_kernel", llir)
             self.assertEqual(arch, "gfx950")
             return ("fake-opts", b"HSACO")
@@ -750,7 +754,14 @@ class LaunchCaseTest(unittest.TestCase):
             sys.modules[k] = fake
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                self._write_case(tmp, args, llir, block or {"num_warps": 4}, provenance)
+                self._write_case(
+                    tmp,
+                    args,
+                    llir,
+                    block or {"num_warps": 4},
+                    provenance,
+                    codegen_options,
+                )
                 hsaco_path = None
                 if prebuilt is not None:
                     hsaco_path = os.path.join(tmp, "prebuilt.hsaco")
@@ -779,6 +790,16 @@ class LaunchCaseTest(unittest.TestCase):
         self.assertEqual(hip.launches, 10 + 30)
         self.assertEqual(hip.unloads, 1)
         self.assertEqual(len(built), 1)
+
+    def test_replay_builds_with_recorded_codegen_options(self) -> None:
+        options = {"llvm_cl_opts": [["enable-post-misched", "false"]]}
+        res, _torch, _hip, built = self._replay(self._args(), codegen_options=options)
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(built[0][2], options)
+
+    def test_replay_without_recorded_options_uses_defaults(self) -> None:
+        _res, _torch, _hip, built = self._replay(self._args())
+        self.assertIsNone(built[0][2])
 
     def test_replay_prebuilt_hsaco(self) -> None:
         res, _torch, hip, built = self._replay(self._args(), prebuilt=b"HSACO")

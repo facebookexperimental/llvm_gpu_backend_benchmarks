@@ -58,6 +58,24 @@ def _option_grid(full: bool):
             yield dict(base, **dict(zip(PRESSURE_FLAGS, bits)))
 
 
+def hip_options(arch: str, recorded: dict | None = None) -> HIPOptions:
+    """HIPOptions for replaying a kernel: the codegen options its compile.json
+    recorded (``compile.codegen_options``), else Triton beta's defaults."""
+    kwargs = {}
+    for name, value in (recorded or {}).items():
+        if name not in HIPOptions.__dataclass_fields__:
+            continue
+        if name == "llvm_cl_opts" and isinstance(value, list):
+            value = tuple(tuple(pair) for pair in value)
+        kwargs[name] = value
+    return HIPOptions(arch=arch, **kwargs)
+
+
+def make_amdgcn(llir: str, arch: str, recorded: dict | None = None) -> str:
+    """Compile saved llir to AMDGCN with the kernel's recorded options."""
+    return HIPBackend.make_amdgcn(llir, {}, hip_options(arch, recorded))
+
+
 def round_trip(llir: str, arch: str, full_grid: bool = False) -> list[tuple[str, str]]:
     """Compile saved llir via the production backend under each option combo.
 
@@ -177,13 +195,18 @@ def build_cubin(llir: str, arch: str) -> tuple[str, bytes]:
     return label, backend.make_cubin(ptx, {}, options, capability)
 
 
-def build_hsaco(llir: str, arch: str) -> tuple[str, bytes]:
+def build_hsaco(
+    llir: str, arch: str, recorded: dict | None = None
+) -> tuple[str, bytes]:
     """Build a launchable HSACO from saved llir. Returns (opts_label, hsaco).
 
-    Uses the first (default-options) combo that compiles; launch replay does
-    not need the exact original codegen options, only a valid object.
+    With the kernel's recorded codegen options, compiles exactly those;
+    otherwise uses the first (default-options) combo that compiles.
     """
-    label, amdgcn = round_trip(llir, arch)[0]
+    if recorded:
+        label, amdgcn = "recorded", make_amdgcn(llir, arch, recorded)
+    else:
+        label, amdgcn = round_trip(llir, arch)[0]
     # NOTE: assemble via HIPBackend.make_hsaco (the backend's ctypes wrapper
     # around the standalone codegen .so), not the raw
     # ``amd.assemble_amdgcn`` binding: libtriton's statically linked LLVM has

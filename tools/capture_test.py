@@ -11,8 +11,10 @@ from pathlib import Path
 
 try:
     from triton.benchmarks.tools.capture import (
+        amd_codegen_options,
         append_run_manifest,
         CaptureSession,
+        describe_compiled,
         GENERATED_JSON_VALUE,
         GENERATED_TOKEN,
         normalize_winner_config,
@@ -22,8 +24,10 @@ except ImportError:
     # Plain python3 (no buck packaging): the module lives next to this test.
     # pyrefly: ignore [missing-import]
     from capture import (
+        amd_codegen_options,
         append_run_manifest,
         CaptureSession,
+        describe_compiled,
         GENERATED_JSON_VALUE,
         GENERATED_TOKEN,
         normalize_winner_config,
@@ -76,6 +80,53 @@ class _FakeKernel:
         self.name = "triton_tem_fused_mm_0"
         self.metadata = None
         self.asm = {"llir": "define void @k() {}"}
+
+
+class _FakeTarget:
+    __slots__ = ("backend", "arch")
+
+    def __init__(self, backend: str, arch: str) -> None:
+        self.backend = backend
+        self.arch = arch
+
+
+class _FakeMetadata:
+    num_warps = 8
+    num_ctas = 1
+    num_stages = 2
+    enable_fp_fusion = True
+    llvm_cl_opts = (("amdgpu-use-amdgpu-trackers", "false"),)
+    va_vdst_anti_hints = True
+    mfma_vgpr_form = None
+
+    def __init__(self, backend: str) -> None:
+        self.target = _FakeTarget(backend, "gfx950")
+
+
+class CodegenOptionsTest(unittest.TestCase):
+    def test_hip_kernel_records_its_codegen_options(self) -> None:
+        options = amd_codegen_options(_FakeMetadata("hip"))
+        self.assertEqual(
+            options,
+            {
+                "enable_fp_fusion": True,
+                "llvm_cl_opts": [["amdgpu-use-amdgpu-trackers", "false"]],
+                "va_vdst_anti_hints": True,
+                "mfma_vgpr_form": None,
+            },
+        )
+
+    def test_cuda_kernel_records_none(self) -> None:
+        self.assertIsNone(amd_codegen_options(_FakeMetadata("cuda")))
+
+    def test_describe_compiled_includes_options(self) -> None:
+        kernel = _FakeKernel()
+        kernel.metadata = _FakeMetadata("hip")
+        desc = describe_compiled(kernel)
+        self.assertEqual(
+            desc["codegen_options"]["llvm_cl_opts"],
+            [["amdgpu-use-amdgpu-trackers", "false"]],
+        )
 
 
 class WriteCaseTest(unittest.TestCase):

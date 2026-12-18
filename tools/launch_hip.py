@@ -493,7 +493,8 @@ def launch_case(
             # pyrefly: ignore [missing-import]
             from llir_build import build_hsaco
 
-        _opts_label, hsaco = build_hsaco(llir, arch)
+        recorded = (compile_info.get("compile") or {}).get("codegen_options")
+        _opts_label, hsaco = build_hsaco(llir, arch, recorded)
         if write_hsaco:
             with open(os.path.join(cdir, "kernel.hsaco"), "wb") as f:
                 f.write(hsaco)

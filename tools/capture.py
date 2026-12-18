@@ -182,6 +182,36 @@ def case_latencies(session, torch, run, timeable: bool = True) -> dict:
     return out
 
 
+# HIPOptions fields that change what the AMD codegen library emits for a given
+# LLIR (consumed by HIPBackend.make_amdgcn). Options applied before LLIR, such
+# as llvm_fn_attrs and waves_per_eu, are already in kernel.llir.
+AMD_CODEGEN_OPTIONS = (
+    "enable_fp_fusion",
+    "llvm_cl_opts",
+    "reverse_local_assignment",
+    "sink_insts_to_avoid_spills",
+    "regclass_priority_trumps_globalness",
+    "disable_unclustered_high_rp_reschedule",
+    "mfma_vgpr_form",
+    "va_vdst_anti_hints",
+    "disable_packed_fp32_ops",
+)
+
+
+def amd_codegen_options(metadata) -> dict | None:
+    """The kernel's AMD codegen options, or None for a non-HIP kernel."""
+    try:
+        if metadata.target.backend != "hip":
+            return None
+    except AttributeError:
+        return None
+    return {
+        name: _jsonable(getattr(metadata, name))
+        for name in AMD_CODEGEN_OPTIONS
+        if hasattr(metadata, name)
+    }
+
+
 def describe_compiled(kernel) -> dict:
     """Extract backend/arch/options/config from a CompiledKernel (never raises)."""
     info: dict = {"name": getattr(kernel, "name", "unknown")}
@@ -207,6 +237,9 @@ def describe_compiled(kernel) -> dict:
                 info["backend"] = type(metadata.target.backend).__name__
             except Exception:
                 pass
+            options = amd_codegen_options(metadata)
+            if options is not None:
+                info["codegen_options"] = options
         asm = getattr(kernel, "asm", {}) or {}
         info["stages_present"] = sorted(asm.keys())
     except Exception as e:
