@@ -206,6 +206,19 @@ def _manifest_entry(entry: dict, cases: dict, arch: str) -> tuple[tuple, list[st
     problems = []
     if entry.get("arch", arch) != arch or info.get("arch", arch) != arch:
         problems.append(f"{name}: architecture mismatch")
+    # `arch` is what the exporter was asked for; `target_arch` is what the
+    # compiler actually targeted. Only the second catches a corpus compiled
+    # for the build host and filed under another architecture.
+    for record in (entry, info):
+        target_arch = record.get("target_arch")
+        # NVIDIA targets carry the capability as an int (90 for sm90).
+        if isinstance(target_arch, int):
+            target_arch = f"sm{target_arch}"
+        if target_arch is not None and target_arch != arch:
+            problems.append(
+                f"{name}: compiled for {target_arch!r}, filed under {arch!r}"
+            )
+            break
     if not entry.get("files") or entry.get("files") != info.get("files"):
         problems.append(f"{name}: manifest file records disagree with compile.json")
     problems.extend(f"{name}: {problem}" for problem in find_object_id_problems(entry))

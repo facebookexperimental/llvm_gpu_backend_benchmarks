@@ -402,7 +402,7 @@ def _record_scalar_arg(value, rec: dict) -> None:
 
 
 def record_launch(
-    jit_fn, args, kwargs, compiled, pre_hashes=None, int_values=None
+    jit_fn, args, kwargs, compiled, pre_hashes=None, int_values=None, roles=None
 ) -> dict:
     """Launch-desc record for HIP replay (never raises; Nones when undecidable).
 
@@ -410,7 +410,10 @@ def record_launch(
     sample hashes (skipped during autotune benching so timing stays clean);
     non-output tensors listed in ``int_values`` (name -> flat pre-run values)
     also record ``values``; constexprs are excluded (baked into the binary);
-    scalars record values.
+    scalars record values. ``roles`` declares tensor roles by argument name
+    for a compile-only capture, where no launch exists to hash around; a
+    declaration wins over hashing and says so in ``role_source``, so a reader
+    can tell an assertion from an observation.
     """
     desc: dict = {
         "grid": None,
@@ -439,6 +442,9 @@ def record_launch(
     for name, value, is_const in bound:
         if not is_const and name not in specialized:
             rec = _record_one_arg(desc, name, value, pre_hashes.get(name))
+            if roles and name in roles and rec.get("kind") == "tensor":
+                rec["role"] = roles[name]
+                rec["role_source"] = "declared"
             if name in int_values and rec.get("role") != "out":
                 rec["values"] = int_values[name]
             desc["args"].append(rec)

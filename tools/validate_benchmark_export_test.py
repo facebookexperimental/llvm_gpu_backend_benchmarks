@@ -299,3 +299,14 @@ class ManifestTest(unittest.TestCase):
         self.assertTrue(
             any("invalid filename" in issue for issue in check_hashes(self.cdir))
         )
+
+    def test_compiled_for_another_arch_fails(self) -> None:
+        manifest = self.read_manifest()
+        manifest["artifacts"][0]["target_arch"] = "gfx950"
+        self.write_manifest(manifest)
+        report = validate_tree(self.root, "gfx942")
+        self.assertTrue(
+            any(
+                "compiled for" in issue for issue in report["failures"]["manifest.json"]
+            )
+        )
