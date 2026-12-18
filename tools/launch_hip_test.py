@@ -21,6 +21,7 @@ try:
     )
     from triton.benchmarks.tools.launch_hip import (
         alloc_tensors,
+        cluster_dims_for_launch,
         drop_specialized_args,
         dynamic_shared_bytes,
         launch_case,
@@ -28,6 +29,7 @@ try:
         parse_kernel_signature,
         strip_scratch,
         validate_launch,
+        warp_size_for_arch,
     )
 except ImportError:
     # Plain python3: sibling files in the same directory.
@@ -43,6 +45,7 @@ except ImportError:
     # pyrefly: ignore [missing-import]
     from launch_hip import (
         alloc_tensors,
+        cluster_dims_for_launch,
         drop_specialized_args,
         dynamic_shared_bytes,
         launch_case,
@@ -50,6 +53,7 @@ except ImportError:
         parse_kernel_signature,
         strip_scratch,
         validate_launch,
+        warp_size_for_arch,
     )
 
 _LLIR = """\
@@ -648,6 +652,8 @@ class _FakeHip:
         self.launches = 0
         self.unloads = 0
         self.shared: list = []
+        self.threads: list = []
+        self.cluster_launches = 0
 
     def __getattr__(self, name: str):
         if name == "hipModuleLaunchKernel":
@@ -656,9 +662,18 @@ class _FakeHip:
                 assert len(args) == 11
                 self.launches += 1
                 self.shared.append(args[7])
+                self.threads.append(args[4])
                 return 0
 
             return _launch
+        if name == "hipDrvLaunchKernelEx":
+
+            def _ex(*args) -> int:
+                self.launches += 1
+                self.cluster_launches += 1
+                return 0
+
+            return _ex
         if name == "hipModuleUnload":
 
             def _unload(_module) -> int:
@@ -737,13 +752,13 @@ class LaunchCaseTest(unittest.TestCase):
         collect: bool = False,
         provenance: dict | None = None,
         codegen_options: dict | None = None,
+        arch: str = "gfx950",
     ):
         built = []
 
         def _fake_build(llir: str, arch: str, recorded: dict | None = None):
             built.append((llir, arch, recorded))
             self.assertIn("my_kernel", llir)
-            self.assertEqual(arch, "gfx950")
             return ("fake-opts", b"HSACO")
 
         fake = types.ModuleType("triton.benchmarks.tools.llir_build")
@@ -768,9 +783,7 @@ class LaunchCaseTest(unittest.TestCase):
                     with open(hsaco_path, "wb") as f:
                         f.write(prebuilt)
                 torch, hip = _FakeTorch(), _FakeHip()
-                res = launch_case(
-                    tmp, "gfx950", torch, hip, 0, False, hsaco_path, collect
-                )
+                res = launch_case(tmp, arch, torch, hip, 0, False, hsaco_path, collect)
         finally:
             for k in keys:
                 saved = reals[k]
@@ -852,7 +865,7 @@ class LaunchCaseTest(unittest.TestCase):
         )
         self.assertEqual(res["status"], "ok")
         self.assertEqual(hip.launches, 10 + 30)
-        self.assertIn((64,), torch.zeros_shapes)
+        self.assertIn((128,), torch.zeros_shapes)  # 64 bytes/program, grid 2
 
     def test_collect_outputs(self) -> None:
         res, _torch, _hip, _built = self._replay(self._args(), collect=True)
@@ -886,6 +899,63 @@ class LaunchCaseTest(unittest.TestCase):
         self.assertTrue(hip.shared)
         for shared in hip.shared:
             self.assertEqual(shared, 8192)
+
+    def test_warp_size_by_arch(self) -> None:
+        self.assertEqual(warp_size_for_arch("gfx1250"), 32)
+        self.assertEqual(warp_size_for_arch("gfx950"), 64)
+        self.assertEqual(warp_size_for_arch("gfx942"), 64)
+        with self.assertRaises(ValueError):
+            warp_size_for_arch("sm100")
+
+    def test_gfx1250_threads_use_32_lane_waves(self) -> None:
+        res, _torch, hip, _built = self._replay(self._args(), arch="gfx1250")
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(set(hip.threads), {128})  # 4 warps * 32, not 256
+
+    def test_external_smem_legacy_record_requests_recorded_lds(self) -> None:
+        block = {"num_warps": 4, "shared": 321768}
+        llir = "@global_smem = external addrspace(3) global [0 x i8]\n" + _LLIR
+        res, _torch, hip, built = self._replay(
+            self._args(),
+            llir=llir,
+            block=block,
+            provenance={"triton_version": "3.10.0+fb"},
+            arch="gfx1250",
+        )
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(len(built), 1)
+        self.assertEqual(set(hip.shared), {321768})
+
+    def test_float8_inputs_replay_as_bytes(self) -> None:
+        args = self._args()
+        args[0]["dtype"] = "float8_e4m3fn"
+        res, _torch, hip, _built = self._replay(args, arch="gfx1250")
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(hip.launches, 10 + 30)
+
+    def test_cluster_dims_from_llir_and_record(self) -> None:
+        llir = _LLIR + 'attributes #0 = { "amdgpu-cluster-dims"="16,1,1" }\n'
+        self.assertEqual(cluster_dims_for_launch({"block": {}}, llir), (16, 1, 1))
+        self.assertEqual(
+            cluster_dims_for_launch({"block": {"ctas_per_cga": [4, 1, 1]}}, llir),
+            (4, 1, 1),
+        )
+        self.assertEqual(cluster_dims_for_launch({"block": {}}, _LLIR), (1, 1, 1))
+
+    def test_clustered_case_uses_launch_ex(self) -> None:
+        llir = _LLIR + 'attributes #0 = { "amdgpu-cluster-dims"="2,1,1" }\n'
+        res, _torch, hip, _built = self._replay(self._args(), llir=llir, arch="gfx1250")
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(hip.cluster_launches, 10 + 30)
+
+    def test_unit_strides_drop_but_unspecialized_one_stays(self) -> None:
+        # NUM_HEADS=1 is do_not_specialize; the unit stride was compiled in.
+        args = self._args()
+        args.insert(2, {"name": "stride_qk", "kind": "int", "value": 1})
+        args[3] = {"name": "NUM_HEADS", "kind": "int", "value": 1}
+        res, _torch, hip, _built = self._replay(args, arch="gfx1250")
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(hip.launches, 10 + 30)
 
 
 if __name__ == "__main__":
