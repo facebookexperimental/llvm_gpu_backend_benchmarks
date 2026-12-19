@@ -158,13 +158,19 @@ def workload_cases(artifacts: list[dict]) -> set[str]:
 
 class TuningReplay:
     def __init__(
-        self, history: dict, artifacts: list[dict], commit: str | None, retune: bool
+        self,
+        history: dict,
+        artifacts: list[dict],
+        commit: str | None,
+        retune: bool,
+        compile_only: bool = False,
     ) -> None:
         self.history: dict = history
         self.artifacts: list[dict] = artifacts
         self.cases: set[str] = workload_cases(artifacts)
         self.commit: str | None = commit
         self.retune: bool = retune
+        self.compile_only: bool = compile_only
         self.records: dict = {} if retune else dict(history)
         self.timings: dict[int, tuple[str, float]] = {}
         self.recompiled: dict[int, tuple] = {}
@@ -180,11 +186,50 @@ class TuningReplay:
     def includes(self, workload: str) -> bool:
         if self.retune or not self.cases or workload in self.cases:
             return True
-        logger.warning(
-            "Skipping %s: no baseline artifact; assess it before using --retune",
-            workload,
-        )
+        if self.compile_only:
+            logger.warning(
+                "Skipping %s: no baseline artifact; plain regeneration "
+                "keeps the baseline cases, compile-only included",
+                workload,
+            )
+        else:
+            logger.warning(
+                "Skipping %s: no baseline artifact; assess it before using --retune",
+                workload,
+            )
         return False
+
+    def observe_compile_only(self, workload: str, recipe: str) -> None:
+        """Mark one compile-only workload exported, without installing hooks.
+
+        Case selection deliberately stays the live one: ``includes`` has
+        already filtered this workload against the baseline, and
+        ``require_coverage`` will still complain if a saved workload
+        disappears. A saved autotune selection is different. The launch
+        plan picks one heuristic config, so a recipe with tuning history
+        fails by name here instead of quietly exporting a config nobody
+        measured for a kernel whose selection the corpus owns.
+        """
+        if self.retune:
+            raise SelectionUnavailable(
+                f"{recipe}: compile-only can't retune; a sweep needs a GPU"
+            )
+        if self.history:
+            kernels = sorted(
+                {
+                    str(record.get("kernel"))
+                    for record in self.history.values()
+                    if isinstance(record, dict)
+                }
+            )
+            raise SelectionUnavailable(
+                f"{recipe}: the baseline holds saved autotune selections "
+                f"for {kernels}, so compile-only would replace a measured "
+                "config with a heuristic one; resolve the saved selection "
+                "into the launch plan first"
+            )
+        self.workload = workload
+        self._observed_cases.add(workload)
 
     def require_coverage(self) -> None:
         if self.retune:

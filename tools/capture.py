@@ -39,6 +39,7 @@ from __future__ import annotations
 import ast
 import copy
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -442,6 +443,16 @@ def _bind_by_names(jit_fn, args, kwargs, names, params) -> list:
             value = pos[i]
         elif name in kwargs:
             value = kwargs[name]
+        elif (
+            i < len(params)
+            and getattr(params[i], "default", inspect.Parameter.empty)
+            is not inspect.Parameter.empty
+        ):
+            # The binder supplied this default, and the binary still takes
+            # the argument when it isn't constexpr. Omitting it made the
+            # tutorial attention cases fail replay's signature count,
+            # because that launcher leaves BATCH/NUM_HEADS at their defaults.
+            value = params[i].default
         else:
             continue
         is_const = False
