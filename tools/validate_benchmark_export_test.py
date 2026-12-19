@@ -141,6 +141,39 @@ def _make_current(root: str, mutate=None) -> None:
         json.dump(manifest, f)
 
 
+def _pointer_launch(*, declared=True, raw=False):
+    arg = {
+        "name": "group_a_ptrs",
+        "kind": "tensor",
+        "dtype": "int64",
+        "shape": [1],
+        "stride": [1],
+        "role": "in",
+    }
+    if raw:
+        arg["values"] = [9876543210]
+    launch = {"block": {"shared": 4096}, "args": [arg]}
+    if declared:
+        arg.update(
+            kind="pointer_table",
+            role_source="declared",
+            alignment_bytes=16,
+            entries=[{"buffer": "a0", "offset_bytes": 0}],
+        )
+        launch["buffers"] = [
+            {
+                "id": "a0",
+                "dtype": "float16",
+                "shape": [4, 8],
+                "stride": [8, 1],
+                "role": "in",
+                "role_source": "declared",
+                "alignment_bytes": 16,
+            }
+        ]
+    return launch
+
+
 class SchemaTest(unittest.TestCase):
     def test_legacy_tree_passes_with_a_listing_until_required(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -219,6 +252,53 @@ class SchemaTest(unittest.TestCase):
                 any(
                     "provenance disagree" in p
                     for p in report["failures"]["manifest.json"]
+                )
+            )
+
+    def test_declared_buffers_pass_and_plain_tables_hard_fail_v2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_case(tmp)
+            _make_current(tmp, lambda i: i.update(launch=_pointer_launch()))
+            self.assertEqual(
+                validate_tree(tmp, "gfx942", require_current_schema=True)["failures"],
+                {},
+            )
+        for launch in (
+            _pointer_launch(declared=False),
+            _pointer_launch(declared=False, raw=True),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                _write_case(tmp)
+                _make_current(tmp, lambda i, x=launch: i.update(launch=x))
+                self.assertIn(
+                    "tlx_ops/mm/case1", validate_tree(tmp, "gfx942")["failures"]
+                )
+
+    def test_legacy_raw_pointers_are_listed_until_the_ratchet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_case(tmp)
+            # Legacy case and manifest, both carrying the exporting address.
+            for path, key in (
+                (os.path.join(tmp, "gfx942/tlx_ops/mm/case1/compile.json"), None),
+                (os.path.join(tmp, "gfx942/manifest.json"), "artifacts"),
+            ):
+                with open(path) as f:
+                    doc = json.load(f)
+                (doc[key][0] if key else doc)["launch"] = _pointer_launch(
+                    declared=False, raw=True
+                )
+                with open(path, "w") as f:
+                    json.dump(doc, f)
+            report = validate_tree(tmp, "gfx942")
+            self.assertEqual(report["failures"], {})
+            self.assertEqual(report["legacy"], ["tlx_ops/mm/case1"])
+            self.assertEqual(report["legacy_unsafe"], ["tlx_ops/mm/case1"])
+            self.assertEqual(main(["--arch", "gfx942", "--out", tmp]), 0)
+            strict = validate_tree(tmp, "gfx942", require_current_schema=True)
+            self.assertTrue(
+                any(
+                    "raw pointer values" in p
+                    for p in strict["failures"]["tlx_ops/mm/case1"]
                 )
             )
 

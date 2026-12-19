@@ -18,6 +18,9 @@ try:
         add_device_identity_arguments,
         amd_codegen_options,
         append_run_manifest,
+        attach_plan_pointer_tables,
+        attach_pointer_tables,
+        buffer_record,
         CaptureSession,
         describe_compiled,
         GENERATED_JSON_VALUE,
@@ -34,6 +37,9 @@ except ImportError:
         add_device_identity_arguments,
         amd_codegen_options,
         append_run_manifest,
+        attach_plan_pointer_tables,
+        attach_pointer_tables,
+        buffer_record,
         CaptureSession,
         describe_compiled,
         GENERATED_JSON_VALUE,
@@ -508,3 +514,177 @@ class AppendRunManifestTest(unittest.TestCase):
             # artifacts copied from compile.json entries do not carry it.
             self.assertEqual(updated[GENERATED_TOKEN], GENERATED_JSON_VALUE)
             self.assertTrue(all(GENERATED_TOKEN not in a for a in updated["artifacts"]))
+
+
+class _Matrix:
+    """A plan tensor whose address must never be read."""
+
+    def __init__(self, shape=(4, 8), stride=(8, 1), dtype="float16"):
+        self.shape, self._stride, self.dtype = shape, stride, dtype
+
+    def stride(self):
+        return self._stride
+
+    def data_ptr(self):
+        raise AssertionError("capture read a buffer address")
+
+    def element_size(self):
+        return 2
+
+    def numel(self):
+        return 32
+
+
+def _grouped_launch():
+    return {
+        "grid": [2, 1, 1],
+        "block": {"num_warps": 4, "shared": 4096},
+        "device": "cuda",
+        "args": [
+            {
+                "name": "group_a_ptrs",
+                "kind": "tensor",
+                "dtype": "int64",
+                "shape": [2],
+                "stride": [1],
+                "role": "in",
+                "values": [9876543210, 9876543274],
+            },
+            {
+                "name": "group_c_ptrs",
+                "kind": "tensor",
+                "dtype": "int64",
+                "shape": [1],
+                "stride": [1],
+                "role": "in",
+                "values": [9876544000],
+            },
+            {
+                "name": "sizes",
+                "kind": "tensor",
+                "dtype": "int32",
+                "shape": [3],
+                "stride": [1],
+                "role": "in",
+                "values": [4, 8, 8],
+            },
+        ],
+    }
+
+
+class PointerTableCaptureTest(unittest.TestCase):
+    def test_attach_replaces_contents_in_the_original_slot(self) -> None:
+        launch = _grouped_launch()
+        declared = attach_pointer_tables(
+            launch,
+            buffers=[
+                buffer_record("a0", _Matrix(), "in", alignment_bytes=16),
+                buffer_record("c0", _Matrix(stride=(1, 4)), "out", alignment_bytes=16),
+            ],
+            tables={
+                "group_a_ptrs": {
+                    "alignment_bytes": 16,
+                    "entries": [{"buffer": "a0", "offset_bytes": 16}, None],
+                },
+                "group_c_ptrs": {"alignment_bytes": 16, "entries": ["c0"]},
+            },
+        )
+        self.assertEqual(
+            [a["name"] for a in declared["args"]],
+            ["group_a_ptrs", "group_c_ptrs", "sizes"],
+        )
+        self.assertEqual(declared["args"][0]["kind"], "pointer_table")
+        self.assertNotIn("values", declared["args"][0])
+        self.assertNotIn("987654", json.dumps(declared))
+        self.assertEqual(declared["buffers"][1]["stride"], [1, 4])
+        self.assertEqual(declared["buffers"][1]["role_source"], "declared")
+        # The hook's original record is untouched.
+        self.assertIn("values", launch["args"][0])
+        with tempfile.TemporaryDirectory() as directory:
+            entry = write_case(
+                directory,
+                _kernel(),
+                target="t",
+                case="c",
+                arch="gfx942",
+                source="s",
+                provenance=_provenance(),
+                launch=declared,
+            )
+            self.assertEqual(entry["launch"], declared)
+            with self.assertRaises(ValueError):
+                write_case(
+                    directory,
+                    _kernel(),
+                    target="t",
+                    case="raw",
+                    arch="gfx942",
+                    source="s",
+                    provenance=_provenance(),
+                    launch=_grouped_launch(),
+                )
+
+    def test_attach_fails_on_an_incomplete_declaration(self) -> None:
+        with self.assertRaisesRegex(ValueError, "undeclared|unsafe"):
+            attach_pointer_tables(
+                _grouped_launch(),
+                buffers=[buffer_record("a0", _Matrix(), "in", alignment_bytes=16)],
+                tables={
+                    "group_a_ptrs": {"alignment_bytes": 16, "entries": ["a0", None]}
+                },
+            )
+        with self.assertRaisesRegex(ValueError, "unknown kernel args"):
+            attach_pointer_tables(_grouped_launch(), buffers=[], tables={"nope": {}})
+        with self.assertRaisesRegex(ValueError, "intermediate|in/out/inout"):
+            buffer_record("a0", _Matrix(), "intermediate", alignment_bytes=16)
+
+    def test_plan_adapter_dedupes_by_tensor_identity(self) -> None:
+        a, c = _Matrix(), _Matrix()
+
+        def plan_buffer(name, tensor, role):
+            return types.SimpleNamespace(name=name, tensor=tensor, role=role)
+
+        def table(index, buffers):
+            return types.SimpleNamespace(arg_index=index, buffers=buffers)
+
+        # One tensor behind both entries of the A table.
+        plan = types.SimpleNamespace(
+            pointer_tables=(
+                table(0, (plan_buffer("a0", a, "in"), plan_buffer("a0", a, "in"))),
+                table(1, (plan_buffer("c0", c, "out"),)),
+            )
+        )
+        declared = attach_plan_pointer_tables(
+            _grouped_launch(),
+            plan,
+            ["group_a_ptrs", "group_c_ptrs", "sizes"],
+            buffer_alignment_bytes={"a0": 16, "c0": 64},
+            table_alignment_bytes=16,
+        )
+        self.assertEqual([b["id"] for b in declared["buffers"]], ["a0", "c0"])
+        self.assertEqual(declared["buffers"][1]["alignment_bytes"], 64)
+        self.assertEqual(
+            [e["buffer"] for e in declared["args"][0]["entries"]], ["a0", "a0"]
+        )
+        self.assertNotIn("987654", json.dumps(declared))
+        conflict = types.SimpleNamespace(
+            pointer_tables=(
+                table(0, (plan_buffer("a0", a, "in"), plan_buffer("a0", a, "out"))),
+            )
+        )
+        with self.assertRaisesRegex(ValueError, "declare its role"):
+            attach_plan_pointer_tables(
+                _grouped_launch(),
+                conflict,
+                ["group_a_ptrs"],
+                buffer_alignment_bytes=16,
+                table_alignment_bytes=16,
+            )
+        empty = types.SimpleNamespace(pointer_tables=())
+        launch = {"args": []}
+        self.assertIs(
+            attach_plan_pointer_tables(
+                launch, empty, [], buffer_alignment_bytes=16, table_alignment_bytes=16
+            ),
+            launch,
+        )

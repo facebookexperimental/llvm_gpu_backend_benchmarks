@@ -13,8 +13,11 @@ HIP module calls, and reports median ms plus output finiteness::
 Requires a GPU host, torch, and TRITON_AMD_CODEGEN_PATH (same as the
 exporters). Cases without launch metadata (older exports) report
 ``missing-launch``; multi-CTA/cluster launches report ``unsupported``.
-Top-level imports are stdlib only so the pure helpers stay plain-python
-testable; torch/triton load lazily inside the GPU path.
+Declared pointer tables are rebuilt from fresh indirect-buffer allocations;
+an undeclared table, or one still carrying the exporting process's raw
+addresses, is refused before anything allocates. Top-level imports are
+stdlib plus the stdlib-only ``case_schema``, so the pure helpers stay
+plain-python testable; torch/triton load lazily inside the GPU path.
 """
 
 from __future__ import annotations
@@ -25,7 +28,21 @@ import json
 import os
 import re
 import sys
-from typing import Any
+from typing import Any, NamedTuple
+
+try:
+    from triton.benchmarks.tools.case_schema import (
+        DTYPE_BYTES,
+        launch_buffer_problems,
+        storage_extent_elements,
+    )
+except ImportError:
+    # Plain python3: sibling file in the same directory.
+    from case_schema import (  # pyrefly: ignore [missing-import]
+        DTYPE_BYTES,
+        launch_buffer_problems,
+        storage_extent_elements,
+    )
 
 WARMUP = 10
 REPS = 30
@@ -134,6 +151,11 @@ def _split_top_level(params: str) -> list[str]:
     return parts
 
 
+def _is_ptr_arg(rec: dict) -> bool:
+    """A pointer table occupies a pointer slot, exactly like a tensor."""
+    return rec.get("kind") in ("tensor", "pointer_table")
+
+
 def _is_none_arg(rec: dict) -> bool:
     return rec.get("kind") == "other" and (
         rec.get("type") == "NoneType" or rec.get("repr") == "None"
@@ -180,7 +202,7 @@ def drop_specialized_args(
         if any(
             len(candidate) == n_params
             and all(
-                (rec.get("kind") == "tensor") == (kind == "ptr")
+                _is_ptr_arg(rec) == (kind == "ptr")
                 for rec, (kind, _bits) in zip(candidate, sig)
             )
             for n_params in sizes
@@ -229,8 +251,9 @@ def _arg_list_problem(args: list[dict], user_sig: list[tuple[str, int]]) -> str:
     (an arg the replay cannot build, e.g. a TMA descriptor, or a count
     mismatch), or "" when they can."""
     for rec in args:
-        if rec.get("kind") == "other" and not _is_none_arg(rec):
-            return f"unsupported: arg {rec.get('name')} is not a tensor or scalar"
+        if rec.get("kind") not in ("tensor", "pointer_table", "int", "bool", "float"):
+            if not _is_none_arg(rec):
+                return f"unsupported: arg {rec.get('name')} is not a tensor or scalar"
     if len(args) != len(user_sig):
         return f"arg-count {len(args)} != signature {len(user_sig)}"
     return ""
@@ -240,7 +263,9 @@ def validate_launch(launch: dict | None, sig: list[tuple[str, int]]) -> list[str
     """Check a launch record against the parsed signature. Returns problems."""
     if not launch:
         return ["missing-launch"]
-    problems = []
+    # Safety first: raw addresses and undeclared tables are the status a
+    # reader needs, not whatever grid problem happens to sit beside them.
+    problems = launch_buffer_problems(launch)
     grid = launch.get("grid") or []
     if len(grid) != 3 or not all(isinstance(v, int) and v >= 0 for v in grid):
         problems.append("bad-grid")
@@ -257,13 +282,15 @@ def validate_launch(launch: dict | None, sig: list[tuple[str, int]]) -> list[str
         if not isinstance(size, int) or size < 0:
             problems.append(f"bad-{key}")
     args = launch.get("args") or []
+    if not isinstance(args, list) or not all(isinstance(a, dict) for a in args):
+        return problems or ["bad-args"]
     user_sig, _n_scratch = strip_scratch(sig, launch)
     arg_list_problem = _arg_list_problem(args, user_sig)
     if arg_list_problem:
         problems.append(arg_list_problem)
         return problems
     for rec, (kind, _bits) in zip(args, user_sig):
-        want = "ptr" if rec.get("kind") == "tensor" else "scalar"
+        want = "ptr" if _is_ptr_arg(rec) else "scalar"
         got = "ptr" if kind == "ptr" else "scalar"
         if want != got:
             problems.append(f"arg {rec.get('name')}: {want} != {got}")
@@ -452,10 +479,104 @@ def alloc_tensors(
     return out
 
 
+def _storage(torch, rec: dict, label: str, elements: int, device: str):
+    """Initialized flat storage, under the same policy as a direct tensor."""
+    ctor = _DTYPE_CTORS.get(rec.get("dtype", ""))
+    if ctor is None:
+        raise ValueError(f"unsupported dtype {rec.get('dtype')!r} for {label}")
+    dtype = getattr(torch, ctor)
+    shape = (elements,)
+    if "values" in rec or rec.get("role") == "out":
+        return torch.zeros(shape, dtype=dtype, device=device)
+    if ctor in _FLOAT_CTORS:
+        return torch.randn(shape, dtype=dtype, device=device)
+    if ctor in _BYTE_CTORS:
+        high = 2 if ctor == "bool" else 256
+        return torch.randint(0, high, shape, dtype=dtype, device=device)
+    raise ValueError(f"integer input {label} has no recorded values")
+
+
+def _alloc_strided(torch, rec: dict, label: str, device: str):
+    """(view, storage) honoring shape, element strides and alignment.
+
+    Torch's allocator alignment isn't the contract, so the storage carries
+    enough padding for the declared alignment and the view starts at the
+    first aligned element. Values are logical contents copied through the
+    view, which is what keeps a column-major or padded buffer honest.
+    """
+    element_bytes = DTYPE_BYTES[rec["dtype"]]
+    alignment = int(rec["alignment_bytes"])
+    extent = storage_extent_elements(rec["shape"], rec["stride"])
+    storage = _storage(
+        torch, rec, label, extent + alignment // element_bytes - 1, device
+    )
+    offset = (-storage.data_ptr()) % alignment
+    if offset % element_bytes:
+        raise ValueError(f"{label} storage isn't element-aligned")
+    view = torch.as_strided(
+        storage,
+        tuple(rec["shape"]),
+        tuple(rec["stride"]),
+        storage_offset=offset // element_bytes,
+    )
+    if "values" in rec:
+        ctor = _DTYPE_CTORS[rec["dtype"]]
+        view.copy_(
+            torch.tensor(
+                rec["values"], dtype=getattr(torch, ctor), device=device
+            ).reshape(tuple(rec["shape"]))
+        )
+    return view, storage
+
+
+class LaunchAllocations(NamedTuple):
+    """Everything one replay owns: argument tensors, buffers, storages."""
+
+    tensors: dict
+    buffers: dict
+    storages: tuple
+
+
+def alloc_launch(torch, launch: dict, seed: int) -> LaunchAllocations:
+    """Allocate a whole launch, rebuilding pointer tables last.
+
+    Each declared buffer allocates once, however many tables alias it, and
+    only then does a table get its contents: a fresh ``data_ptr()`` plus the
+    declared offset, or zero for a null entry. The graph is checked again
+    here, so a caller that skips :func:`validate_launch` still can't get
+    replay to allocate from a recorded address.
+    """
+    problems = launch_buffer_problems(launch)
+    if problems:
+        raise ValueError("; ".join(problems))
+    device = launch.get("device") or "cuda"
+    tensors = alloc_tensors(torch, launch["args"], device, seed)
+    buffers, storages = {}, []
+    for rec in launch.get("buffers") or []:
+        view, storage = _alloc_strided(torch, rec, rec["id"], device)
+        buffers[rec["id"]] = view
+        storages.append(storage)
+    for rec in launch["args"]:
+        if rec.get("kind") != "pointer_table":
+            continue
+        addresses = [
+            0
+            if entry is None
+            else buffers[entry["buffer"]].data_ptr() + int(entry["offset_bytes"])
+            for entry in rec["entries"]
+        ]
+        view, storage = _alloc_strided(
+            torch, {**rec, "values": addresses}, rec["name"], device
+        )
+        tensors[rec["name"]] = view
+        storages.append(storage)
+    return LaunchAllocations(tensors, buffers, tuple(storages))
+
+
 def _resolve_arg_value(rec: dict, tensors: dict):
     """Replay value for one recorded arg (raises ValueError when unusable)."""
     kind = rec.get("kind")
-    if kind == "tensor":
+    if kind in ("tensor", "pointer_table"):
         return tensors[rec["name"]]
     if kind in ("int", "bool"):
         return int(rec["value"])
@@ -479,13 +600,44 @@ def _timed_ms(torch, fire) -> float:
     return start.elapsed_time(end) / REPS
 
 
-def _outputs_finite(torch, launch: dict, tensors: dict) -> bool:
-    """True when every replayed output tensor holds only finite values."""
-    for rec in launch["args"]:
-        if rec.get("kind") == "tensor" and rec.get("role") in ("out", "unknown"):
-            if not bool(torch.isfinite(tensors[rec["name"]]).all()):
-                return False
-    return True
+def _output_tensors(launch: dict, tensors: dict, buffers: dict | None) -> dict:
+    """Written tensors by argument name or buffer id (the ids can't collide).
+
+    Indirect outputs are the point: grouped GEMM's C matrices aren't kernel
+    arguments at all. A declared ``inout`` is written too, direct or not,
+    and a legacy ``unknown`` direct tensor keeps being checked.
+    """
+    outputs = {
+        rec["name"]: tensors[rec["name"]]
+        for rec in launch["args"]
+        if rec.get("kind") == "tensor"
+        and rec.get("role") in ("out", "inout", "unknown")
+    }
+    outputs.update(
+        {
+            rec["id"]: (buffers or {})[rec["id"]]
+            for rec in launch.get("buffers") or []
+            if rec.get("role") in ("out", "inout")
+        }
+    )
+    return outputs
+
+
+def _outputs_finite(
+    torch, launch: dict, tensors: dict, buffers: dict | None = None
+) -> bool:
+    """True when every replayed output, indirect included, is finite."""
+    return all(
+        bool(torch.isfinite(tensor).all())
+        for tensor in _output_tensors(launch, tensors, buffers).values()
+    )
+
+
+def _collected_outputs(launch: dict, tensors: dict, buffers: dict) -> dict:
+    return {
+        name: tensor.cpu()
+        for name, tensor in _output_tensors(launch, tensors, buffers).items()
+    }
 
 
 def _scratch_ptrs(torch, launch: dict, n_scratch: int) -> list:
@@ -613,7 +765,8 @@ def launch_case(
         values = []
         rec: dict = {}
         try:
-            tensors = alloc_tensors(torch, launch["args"], launch.get("device"), seed)
+            allocated = alloc_launch(torch, launch, seed)
+            tensors = allocated.tensors
             for rec in launch["args"]:
                 values.append(_resolve_arg_value(rec, tensors))
         except ValueError as e:
@@ -676,7 +829,7 @@ def launch_case(
 
         ms = _timed_ms(torch, _fire)
         torch.cuda.synchronize()
-        finite = _outputs_finite(torch, launch, tensors)
+        finite = _outputs_finite(torch, launch, tensors, allocated.buffers)
         res = {
             "status": "ok",
             "median_ms": ms,
@@ -685,11 +838,7 @@ def launch_case(
             "seed": seed,
         }
         if collect_outputs:
-            res["outputs"] = {
-                rec["name"]: tensors[rec["name"]].cpu()
-                for rec in launch["args"]
-                if rec.get("kind") == "tensor" and rec.get("role") in ("out", "unknown")
-            }
+            res["outputs"] = _collected_outputs(launch, tensors, allocated.buffers)
         del buffers
         return res
     finally:

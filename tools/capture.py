@@ -37,6 +37,7 @@ by wrapping ``triton.autotune``'s config list at capture time.
 from __future__ import annotations
 
 import ast
+import copy
 import hashlib
 import json
 import os
@@ -50,6 +51,7 @@ try:
         case_schema_problems,
         compile_only_provenance as compile_only_provenance,
         CURRENT_SCHEMA_VERSION,
+        launch_buffer_problems,
         normalized_target_arch,
         provenance_problems,
     )
@@ -60,6 +62,7 @@ except ImportError:
         case_schema_problems,
         compile_only_provenance as compile_only_provenance,  # noqa: F401
         CURRENT_SCHEMA_VERSION,
+        launch_buffer_problems,
         normalized_target_arch,
         provenance_problems,
     )
@@ -513,14 +516,29 @@ def _launch_block(compiled) -> dict:
     return info
 
 
+def _constexpr_value(value):
+    """(True, unwrapped) for a ``tl.constexpr`` wrapper, else (False, value).
+
+    Duck-typed, since this module must not import triton: the grouped GEMM
+    launchers pass ``tl.constexpr(group_size)`` to a parameter that isn't
+    declared constexpr, and the wrapper used to land in ``args`` as an
+    ``other`` record replay could never build.
+    """
+    if type(value).__name__ != "constexpr" or not hasattr(value, "value"):
+        return False, value
+    while type(value).__name__ == "constexpr" and hasattr(value, "value"):
+        value = value.value
+    return True, value
+
+
 def _record_grid(desc: dict, bound: list, kwargs) -> None:
     """Fill grid from the run kwargs plus constexpr meta values."""
     try:
-        meta = {
-            name: value
-            for name, value, is_const in bound
-            if is_const and isinstance(value, (bool, int, float))
-        }
+        meta = {}
+        for name, value, is_const in bound:
+            wrapped, unwrapped = _constexpr_value(value)
+            if (is_const or wrapped) and isinstance(unwrapped, (bool, int, float, str)):
+                meta[name] = unwrapped
         desc["constexprs"] = meta
         grid = (kwargs or {}).get("grid")
         grid_vals = eval_grid(grid, meta)
@@ -559,7 +577,14 @@ def _record_scalar_arg(value, rec: dict) -> None:
 
 
 def record_launch(
-    jit_fn, args, kwargs, compiled, pre_hashes=None, int_values=None, roles=None
+    jit_fn,
+    args,
+    kwargs,
+    compiled,
+    pre_hashes=None,
+    int_values=None,
+    roles=None,
+    pointer_table_names=(),
 ) -> dict:
     """Launch-desc record for HIP replay (never raises; Nones when undecidable).
 
@@ -570,7 +595,12 @@ def record_launch(
     scalars record values. ``roles`` declares tensor roles by argument name
     for a compile-only capture, where no launch exists to hash around; a
     declaration wins over hashing and says so in ``role_source``, so a reader
-    can tell an assertion from an observation.
+    can tell an assertion from an observation. ``pointer_table_names`` names
+    arguments the caller will declare through :func:`attach_pointer_tables`:
+    their integer contents are never recorded, even when ``int_values``
+    carries them, because those contents are this process's addresses.
+    A ``tl.constexpr`` wrapper belongs in ``constexprs`` whether or not its
+    parameter was declared constexpr; either way the binary baked it in.
     """
     desc: dict = {
         "grid": None,
@@ -596,13 +626,15 @@ def record_launch(
     }
     pre_hashes = pre_hashes or {}
     int_values = int_values or {}
+    excluded = set(pointer_table_names)
     for name, value, is_const in bound:
-        if not is_const and name not in specialized:
+        wrapped, _unwrapped = _constexpr_value(value)
+        if not is_const and not wrapped and name not in specialized:
             rec = _record_one_arg(desc, name, value, pre_hashes.get(name))
             if roles and name in roles and rec.get("kind") == "tensor":
                 rec["role"] = roles[name]
                 rec["role_source"] = "declared"
-            if name in int_values and rec.get("role") != "out":
+            if name in int_values and name not in excluded and rec.get("role") != "out":
                 rec["values"] = int_values[name]
             desc["args"].append(rec)
     return desc
@@ -632,17 +664,23 @@ def _record_one_arg(desc: dict, name, value, pre) -> dict:
 _MAX_RECORDED_INT_ELEMS = 1 << 16
 
 
-def _snapshot_int_values(session, jit_fn, args, kwargs, copy: bool) -> dict:
+def _snapshot_int_values(
+    session, jit_fn, args, kwargs, copy: bool, exclude_names=()
+) -> dict:
     """Pre-run contents of small int32/int64 tensor args, keyed by arg name.
 
     Each tensor is copied to the host at most once per session (``copy``
     is False inside timed autotune benching); later launches reuse it.
+    ``exclude_names`` is how a caller that knows its pointer tables keeps
+    their addresses out of the session entirely; the hooks can't know, so
+    :func:`attach_pointer_tables` still strips whatever they recorded.
     Never raises.
     """
     out: dict = {}
     try:
+        excluded = set(exclude_names)
         for name, value, is_const in bind_launch_args(jit_fn, args, kwargs):
-            if is_const or not _is_tensor(value):
+            if is_const or name in excluded or not _is_tensor(value):
                 continue
             if str(name).lower().endswith(("_ptrs", "_pointers")):
                 # Pointer tables hold addresses from this process; replaying
@@ -679,6 +717,178 @@ def _snapshot_pre_hashes(jit_fn, args, kwargs) -> dict:
         }
     except Exception:
         return {}
+
+
+def buffer_record(
+    buffer_id: str, tensor, role: str, *, alignment_bytes: int, values=None
+) -> dict:
+    """Declare one indirect buffer from its tensor. Never reads an address.
+
+    Shape, dtype and element strides come from the tensor; the role and
+    the alignment contract are the caller's declaration, because a recipe
+    knows what its kernel was promised and an observed allocation address
+    doesn't. ``values``, when a wide integer buffer needs them, are logical
+    row-major contents the caller supplies explicitly.
+    """
+    if not _is_tensor(tensor):
+        raise ValueError(f"buffer {buffer_id!r} isn't a tensor")
+    if role not in ("in", "out", "inout"):
+        raise ValueError(
+            f"buffer {buffer_id!r} role {role!r} isn't in/out/inout for this "
+            "launch; a plan intermediate still has a role in each launch"
+        )
+    rec = {
+        "id": str(buffer_id),
+        "dtype": str(tensor.dtype).split(".")[-1],
+        "shape": [int(dim) for dim in tensor.shape],
+        "stride": [int(step) for step in tensor.stride()],
+        "role": role,
+        "role_source": "declared",
+        "alignment_bytes": alignment_bytes,
+    }
+    if values is not None:
+        rec["values"] = list(values)
+    return rec
+
+
+def _normalized_entry(entry):
+    if entry is None or isinstance(entry, dict):
+        return entry
+    if isinstance(entry, str):
+        return {"buffer": entry, "offset_bytes": 0}
+    raise ValueError(f"pointer table entry {entry!r} isn't a buffer id, dict or null")
+
+
+def attach_pointer_tables(launch: dict, *, buffers, tables) -> dict:
+    """Return ``launch`` with declared pointer tables and their buffers.
+
+    ``buffers`` holds :func:`buffer_record` records. ``tables`` maps an
+    argument name to ``{"alignment_bytes": int, "entries": [...]}``, where
+    an entry is a buffer id, ``{"buffer": id, "offset_bytes": int}`` or
+    ``None``. Each named argument keeps its original slot and is replaced
+    wholesale, which is what makes this safe after a capture hook that
+    couldn't know the tensor held addresses: any recorded contents go
+    away with the old record rather than needing a scrub. The result is
+    checked against ``case_schema`` before it returns, so an undeclared
+    second table or an orphan buffer fails here, not at write time. The
+    input launch isn't mutated.
+    """
+    result = copy.deepcopy(launch)
+    args = result.get("args")
+    if not isinstance(args, list):
+        raise ValueError("a launch without args has no pointer table to declare")
+    if result.get("buffers"):
+        raise ValueError("this launch already declares buffers")
+    by_name = {rec.get("name"): index for index, rec in enumerate(args)}
+    unknown = sorted(set(tables) - set(by_name))
+    if unknown:
+        raise ValueError(f"pointer tables for unknown kernel args: {unknown}")
+    for name, table in tables.items():
+        old = args[by_name[name]]
+        if old.get("kind") != "tensor":
+            raise ValueError(
+                f"{name} was recorded as {old.get('kind')!r}, not a tensor"
+            )
+        if set(table) != {"alignment_bytes", "entries"}:
+            raise ValueError(
+                f"table {name!r} must declare exactly alignment_bytes and entries"
+            )
+        entries = [_normalized_entry(entry) for entry in table["entries"]]
+        # Shape comes from the recorded argument, not the declaration, so a
+        # declaration for another launch can't quietly resize the table.
+        args[by_name[name]] = {
+            "name": name,
+            "kind": "pointer_table",
+            "dtype": old.get("dtype"),
+            "shape": old.get("shape"),
+            "stride": old.get("stride"),
+            "role": "in",
+            "role_source": "declared",
+            "alignment_bytes": table["alignment_bytes"],
+            "entries": entries,
+        }
+    result["buffers"] = [dict(rec) for rec in buffers]
+    problems = launch_buffer_problems(result)
+    if problems:
+        raise ValueError("; ".join(problems))
+    return result
+
+
+def _declared_alignment(alignment, name: str) -> int:
+    if isinstance(alignment, dict):
+        if name not in alignment:
+            raise ValueError(f"no declared alignment for {name!r}")
+        return alignment[name]
+    return alignment
+
+
+def attach_plan_pointer_tables(
+    launch: dict,
+    plan_launch,
+    arg_names,
+    *,
+    buffer_alignment_bytes,
+    table_alignment_bytes,
+    values=None,
+) -> dict:
+    """Declare a TLX launch plan's pointer tables on a recorded launch.
+
+    Duck-typed on the plan (``pointer_tables`` of ``arg_index`` plus
+    ``buffers`` carrying ``name``/``tensor``/``role``), because benchmarks
+    shouldn't make capture import TLX and TLX must not import benchmarks.
+    ``arg_index`` indexes the plan's positional args, so ``arg_names`` is
+    the kernel's argument names in order. Buffers are deduplicated by
+    tensor identity, exactly as the plan identifies them: one tensor behind
+    two tables becomes one buffer replay allocates once, while the same
+    tensor declared with conflicting names or roles is an error rather
+    than a guess. Alignments are an int for every table or buffer, or a
+    mapping by argument or buffer name when a recipe's contracts differ;
+    ``values`` maps a buffer name to explicit integer contents. A plan
+    can't express a null entry or an offset, which is what the lower-level
+    :func:`attach_pointer_tables` is for.
+    """
+    buffers: list = []
+    seen: dict = {}
+    tables = {}
+    for table in plan_launch.pointer_tables:
+        if not 0 <= table.arg_index < len(arg_names):
+            raise ValueError(
+                f"plan pointer table arg_index {table.arg_index} is out of range"
+            )
+        name = arg_names[table.arg_index]
+        if name in tables:
+            raise ValueError(f"plan declares pointer table {name!r} twice")
+        entries = []
+        for plan_buffer in table.buffers:
+            key = id(plan_buffer.tensor)
+            if key in seen:
+                if seen[key] != (plan_buffer.name, plan_buffer.role):
+                    raise ValueError(
+                        f"one tensor is declared as both {seen[key]} and "
+                        f"{(plan_buffer.name, plan_buffer.role)}; declare its "
+                        "role in this launch once"
+                    )
+            else:
+                seen[key] = (plan_buffer.name, plan_buffer.role)
+                buffers.append(
+                    buffer_record(
+                        plan_buffer.name,
+                        plan_buffer.tensor,
+                        plan_buffer.role,
+                        alignment_bytes=_declared_alignment(
+                            buffer_alignment_bytes, plan_buffer.name
+                        ),
+                        values=(values or {}).get(plan_buffer.name),
+                    )
+                )
+            entries.append(plan_buffer.name)
+        tables[name] = {
+            "alignment_bytes": _declared_alignment(table_alignment_bytes, name),
+            "entries": entries,
+        }
+    if not tables:
+        return launch
+    return attach_pointer_tables(launch, buffers=buffers, tables=tables)
 
 
 def normalize_winner_config(value) -> str | None:

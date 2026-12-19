@@ -28,6 +28,10 @@ buck2 run fbcode//triton/benchmarks/tools:launch_cuda -- \
 The launchers build HSACO (HIP) or CUBIN (CUDA) from LLVM IR, allocate the
 recorded inputs, launch through the runtime, and report latency and output
 finiteness. Replay requires valid launch metadata in `compile.json`.
+Grouped kernels declare their indirect buffers in `launch.buffers`, and
+replay rebuilds each pointer table from fresh allocations; records don't
+carry addresses, and an undeclared or raw pointer table is refused.
+`case_schema.py` owns the exact schema and the legacy ratchet.
 
 ## Prune location info
 
@@ -48,6 +52,7 @@ From this directory:
 python3 collect_metadata.py --arch gfx942 --out ../fbexperimental_triton_tlx_ops
 ```
 
-Writes per-case FLOPs, argument sizes, and replay readiness to `metadata.json`.
+Writes per-case FLOPs, argument and indirect-buffer sizes, and replay
+readiness to `metadata.json`.
 The tools support `gfx942`, `gfx950`, `gfx1250`, `sm90`, and `sm100`.
 Use the CUDA launcher on an H100 for `sm90` kernels.

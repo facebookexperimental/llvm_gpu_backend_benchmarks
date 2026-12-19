@@ -13,7 +13,9 @@ median ms plus output finiteness::
 
 Requires a GPU host and torch (same as the exporters). Cases without
 launch metadata report ``missing-launch``; multi-CTA/cluster launches
-report ``unsupported`` (via the shared launch validation).
+report ``unsupported`` (via the shared launch validation, which also refuses
+undeclared or raw pointer tables; declared ones are rebuilt from fresh
+indirect buffers by the same allocator HIP uses).
 Top-level imports are stdlib only so the pure helpers stay plain-python
 testable; torch/triton load lazily inside the GPU path.
 """
@@ -28,11 +30,12 @@ import sys
 
 try:
     from triton.benchmarks.tools.launch_hip import (
+        _collected_outputs,
         _outputs_finite,
         _resolve_arg_value,
         _scratch_ptrs,
         _timed_ms,
-        alloc_tensors,
+        alloc_launch,
         drop_specialized_args,
         make_arg_ptrs,
         parse_kernel_signature,
@@ -44,11 +47,12 @@ except ImportError:
     # Plain python3: sibling file in the same directory.
     # pyrefly: ignore [missing-import]
     from launch_hip import (
+        _collected_outputs,
         _outputs_finite,
         _resolve_arg_value,
         _scratch_ptrs,
         _timed_ms,
-        alloc_tensors,
+        alloc_launch,
         drop_specialized_args,
         make_arg_ptrs,
         parse_kernel_signature,
@@ -173,7 +177,8 @@ def launch_case(
         values = []
         rec: dict = {}
         try:
-            tensors = alloc_tensors(torch, launch["args"], launch.get("device"), seed)
+            allocated = alloc_launch(torch, launch, seed)
+            tensors = allocated.tensors
             for rec in launch["args"]:
                 values.append(_resolve_arg_value(rec, tensors))
         except ValueError as e:
@@ -211,7 +216,7 @@ def launch_case(
 
         ms = _timed_ms(torch, _fire)
         torch.cuda.synchronize()
-        finite = _outputs_finite(torch, launch, tensors)
+        finite = _outputs_finite(torch, launch, tensors, allocated.buffers)
         res = {
             "status": "ok",
             "median_ms": ms,
@@ -220,11 +225,7 @@ def launch_case(
             "seed": seed,
         }
         if collect_outputs:
-            res["outputs"] = {
-                rec["name"]: tensors[rec["name"]].cpu()
-                for rec in launch["args"]
-                if rec.get("kind") == "tensor" and rec.get("role") in ("out", "unknown")
-            }
+            res["outputs"] = _collected_outputs(launch, tensors, allocated.buffers)
         del buffers
         return res
     finally:

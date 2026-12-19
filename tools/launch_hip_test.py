@@ -20,6 +20,7 @@ try:
         write_case,
     )
     from triton.benchmarks.tools.launch_hip import (
+        alloc_launch,
         alloc_tensors,
         cluster_dims_for_launch,
         drop_specialized_args,
@@ -44,6 +45,7 @@ except ImportError:
 
     # pyrefly: ignore [missing-import]
     from launch_hip import (
+        alloc_launch,
         alloc_tensors,
         cluster_dims_for_launch,
         drop_specialized_args,
@@ -502,6 +504,58 @@ class RecordTest(unittest.TestCase):
         names = [a["name"] for a in desc["args"]]
         self.assertEqual(names, ["a"])
 
+    def test_constexpr_wrapper_is_unwrapped_wherever_it_sits(self) -> None:
+        class constexpr:  # tl.constexpr's shape, without importing triton
+            __slots__ = ("value",)
+
+            def __init__(self, value):
+                self.value = value
+
+        # group_size isn't declared constexpr in the grouped kernels, which
+        # is how it used to reach the corpus as an unbuildable "other" arg.
+        jit_fn = _FakeFn(["a", "group_size", "BLOCK"], [False, False, True])
+        kernel = types.SimpleNamespace(metadata=types.SimpleNamespace(num_warps=1))
+        desc = record_launch(
+            jit_fn,
+            [_FakeTensor([1.0]), constexpr(2)],
+            {"BLOCK": constexpr(32), "grid": lambda meta: (meta["group_size"],)},
+            kernel,
+        )
+        self.assertEqual([a["name"] for a in desc["args"]], ["a"])
+        self.assertEqual(desc["constexprs"], {"group_size": 2, "BLOCK": 32})
+        self.assertEqual(desc["grid"], [2, 1, 1])
+
+    def test_declared_pointer_tables_record_no_contents(self) -> None:
+        try:
+            from triton.benchmarks.tools.capture import _snapshot_int_values
+        except ImportError:
+            from capture import _snapshot_int_values  # pyrefly: ignore [missing-import]
+
+        ptrs = _FakeTensor([9876543210, 9876543274], shape=(2,), dtype="int64")
+        sizes = _FakeTensor([4, 8, 8], shape=(3,), dtype="int32")
+        jit_fn = _FakeFn(["group_a_ptrs", "sizes"], [False, False])
+        args, kwargs = [ptrs, sizes], {"grid": (1, 1, 1)}
+        session = types.SimpleNamespace(int_values={})
+        values = _snapshot_int_values(
+            session, jit_fn, args, kwargs, copy=True, exclude_names={"group_a_ptrs"}
+        )
+        self.assertEqual(values, {"sizes": [4, 8, 8]})
+        self.assertEqual({k[1] for k in session.int_values}, {"sizes"})
+        kernel = types.SimpleNamespace(metadata=types.SimpleNamespace(num_warps=1))
+        # Even a hook that already copied them can't get them into the record.
+        desc = record_launch(
+            jit_fn,
+            args,
+            kwargs,
+            kernel,
+            int_values={"group_a_ptrs": [9876543210], "sizes": [4, 8, 8]},
+            roles={"group_a_ptrs": "in", "sizes": "in"},
+            pointer_table_names={"group_a_ptrs"},
+        )
+        recs = {a["name"]: a for a in desc["args"]}
+        self.assertNotIn("values", recs["group_a_ptrs"])
+        self.assertEqual(recs["sizes"]["values"], [4, 8, 8])
+
 
 # Test identity: a schema version 2 case needs provenance and a compiler
 # target, and neither is a claim about a real part here.
@@ -607,15 +661,38 @@ class WriteCaseTest(unittest.TestCase):
             self.assertEqual(entry["files"]["llir"]["sha256"], digest)
 
 
-class _ReplayTensor:
-    __slots__ = ("_ptr", "shape")
+_ELEMENT_BYTES = {
+    "half": 2,
+    "bfloat16": 2,
+    "float": 4,
+    "double": 8,
+    "int": 4,
+    "long": 8,
+    "bool": 1,
+    "uint8": 1,
+    "int8": 1,
+}
 
-    def __init__(self, ptr: int, shape):
-        self._ptr = ptr
-        self.shape = shape
+
+class _ReplayTensor:
+    __slots__ = ("_ptr", "shape", "dtype", "_stride", "values", "storage")
+
+    def __init__(self, ptr, shape, dtype=None, stride=None, values=None, storage=None):
+        self._ptr, self.shape, self.dtype = ptr, tuple(shape), dtype
+        self._stride, self.values, self.storage = stride, values, storage
 
     def data_ptr(self) -> int:
         return self._ptr
+
+    def stride(self):
+        return self._stride
+
+    def reshape(self, shape):
+        return _ReplayTensor(self._ptr, shape, self.dtype, values=self.values)
+
+    def copy_(self, other):
+        self.values = list(other.values)
+        return self
 
     def cpu(self):
         return self
@@ -659,13 +736,34 @@ class _FakeTorch:
         self.zeros_shapes: list = []
         self.randint_calls: list = []
         self.tensor_values: list = []
+        self.allocations: list = []
+        self.nonfinite_shapes: set = set()
 
     def manual_seed(self, _seed: int) -> None:
         pass
 
-    def _alloc(self, shape, **_kwargs) -> _ReplayTensor:
-        self._ptr += 0x100
-        return _ReplayTensor(self._ptr, shape)
+    def _alloc(self, shape, dtype=None, **_kwargs) -> _ReplayTensor:
+        # Deliberately only element-aligned, and never 16-aligned for a
+        # small element: replay has to earn the declared alignment itself
+        # rather than inherit a convenient fake.
+        element = _ELEMENT_BYTES.get(dtype or "", 4)
+        self._ptr += 0x101
+        self._ptr += (-self._ptr) % element
+        if self._ptr % 16 == 0:
+            self._ptr += element
+        tensor = _ReplayTensor(self._ptr, shape, dtype)
+        self.allocations.append(tensor)
+        return tensor
+
+    def as_strided(self, storage, shape, stride, storage_offset=0):
+        element = _ELEMENT_BYTES[storage.dtype]
+        return _ReplayTensor(
+            storage.data_ptr() + storage_offset * element,
+            shape,
+            storage.dtype,
+            tuple(stride),
+            storage=storage,
+        )
 
     def zeros(self, shape, **kwargs) -> _ReplayTensor:
         self.zeros_shapes.append(tuple(shape))
@@ -674,16 +772,19 @@ class _FakeTorch:
     def randn(self, shape, **kwargs) -> _ReplayTensor:
         return self._alloc(shape, **kwargs)
 
-    def tensor(self, values, **kwargs):
+    def tensor(self, values, dtype=None, **kwargs):
         self.tensor_values.append(list(values))
-        return types.SimpleNamespace(reshape=lambda shape: self._alloc(shape))
+        tensor = self._alloc((len(values),), dtype=dtype, **kwargs)
+        tensor.values = list(values)
+        return tensor
 
     def randint(self, low, high, shape, **kwargs) -> _ReplayTensor:
         self.randint_calls.append((low, high, tuple(shape)))
         return self._alloc(shape, **kwargs)
 
-    def isfinite(self, _t):
-        return types.SimpleNamespace(all=lambda: True)
+    def isfinite(self, tensor):
+        finite = tuple(tensor.shape) not in self.nonfinite_shapes
+        return types.SimpleNamespace(all=lambda: finite)
 
     def __getattr__(self, name: str):
         if name.startswith("__"):
@@ -1002,6 +1103,247 @@ class LaunchCaseTest(unittest.TestCase):
         res, _torch, hip, _built = self._replay(args, arch="gfx1250")
         self.assertEqual(res["status"], "ok")
         self.assertEqual(hip.launches, 10 + 30)
+
+
+_GROUPED_LLIR = """\
+; ModuleID = 't_kernel'
+source_filename = "t_kernel"
+target triple = "amdgcn-amd-amdhsa"
+define amdgpu_kernel void @my_kernel(ptr addrspace(1) %a, ptr addrspace(1) %b, ptr addrspace(1) %c, ptr addrspace(1) %sizes, i32 %n, ptr addrspace(1) %g, ptr addrspace(1) %p) {
+  ret void
+}
+"""
+
+
+def _grouped() -> dict:
+    def buffer(buffer_id, role, shape=(4, 8), stride=(8, 1), **extra):
+        return {
+            "id": buffer_id,
+            "dtype": "float16",
+            "shape": list(shape),
+            "stride": list(stride),
+            "role": role,
+            "role_source": "declared",
+            "alignment_bytes": 64,
+            **extra,
+        }
+
+    def table(name, entries):
+        return {
+            "name": name,
+            "kind": "pointer_table",
+            "dtype": "int64",
+            "shape": [len(entries)],
+            "stride": [1],
+            "role": "in",
+            "role_source": "declared",
+            "alignment_bytes": 16,
+            "entries": entries,
+        }
+
+    return {
+        "grid": [1, 1, 1],
+        "block": {
+            "num_warps": 4,
+            "global_scratch_size": 64,
+            "profile_scratch_size": 0,
+            "shared": 4096,
+        },
+        "device": "cuda",
+        "args": [
+            # a0 aliases into the B table too; a null group and an offset
+            # entry ride along.
+            table("group_a_ptrs", [{"buffer": "a0", "offset_bytes": 0}, None]),
+            table(
+                "group_b_ptrs",
+                [
+                    {"buffer": "b0", "offset_bytes": 0},
+                    {"buffer": "a0", "offset_bytes": 64},
+                ],
+            ),
+            table(
+                "group_c_ptrs",
+                [
+                    {"buffer": "c0", "offset_bytes": 0},
+                    {"buffer": "d0", "offset_bytes": 0},
+                ],
+            ),
+            {
+                "name": "sizes",
+                "kind": "tensor",
+                "dtype": "int32",
+                "shape": [3],
+                "stride": [1],
+                "role": "in",
+                "values": [4, 8, 8],
+            },
+            {"name": "n", "kind": "int", "value": 8},
+        ],
+        "buffers": [
+            buffer("a0", "in", shape=(8, 8)),
+            buffer("b0", "in", stride=(1, 4)),
+            buffer("c0", "out", shape=(4, 4), stride=(4, 1)),
+            buffer("d0", "inout", shape=(2, 2), stride=(2, 1)),
+        ],
+    }
+
+
+class IndirectReplayTest(unittest.TestCase):
+    def _replay(self, launch, torch=None, llir=_GROUPED_LLIR, cuda=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "kernel.llir"), "w") as f:
+                f.write(llir)
+            with open(os.path.join(tmp, "compile.json"), "w") as f:
+                json.dump({"launch": launch}, f)
+            obj = os.path.join(tmp, "prebuilt.bin")
+            with open(obj, "wb") as f:
+                f.write(b"OBJ")
+            torch = torch or _FakeTorch()
+            if cuda:
+                try:
+                    from triton.benchmarks.tools.launch_cuda import (
+                        launch_case as cuda_case,
+                    )
+                except ImportError:
+                    from launch_cuda import (  # pyrefly: ignore [missing-import]
+                        launch_case as cuda_case,
+                    )
+
+                driver = _FakeCudaDriver()
+                res = cuda_case(tmp, "sm100", torch, driver, 0, False, obj, True)
+            else:
+                driver = _FakeHip()
+                res = launch_case(tmp, "gfx950", torch, driver, 0, False, obj, True)
+        return res, torch, driver
+
+    def test_tables_hold_fresh_aligned_allocations(self) -> None:
+        allocated = alloc_launch(_FakeTorch(), _grouped(), 0)
+        buffers, tensors = allocated.buffers, allocated.tensors
+        # One allocation per buffer, a0's alias included.
+        self.assertEqual(len(allocated.storages), 4 + 3)
+        self.assertEqual(tensors["group_a_ptrs"].values, [buffers["a0"].data_ptr(), 0])
+        self.assertEqual(
+            tensors["group_b_ptrs"].values,
+            [buffers["b0"].data_ptr(), buffers["a0"].data_ptr() + 64],
+        )
+        self.assertEqual(
+            tensors["group_c_ptrs"].values,
+            [buffers["c0"].data_ptr(), buffers["d0"].data_ptr()],
+        )
+        for view in buffers.values():
+            self.assertEqual(view.data_ptr() % 64, 0, "declared alignment")
+            self.assertIsNotNone(view.storage)
+        self.assertEqual(tensors["group_a_ptrs"].data_ptr() % 16, 0)
+        self.assertEqual(buffers["b0"].stride(), (1, 4))
+        self.assertEqual(buffers["b0"].shape, (4, 8))
+        # Storage spans the strides, plus only the alignment padding.
+        self.assertEqual(buffers["b0"].storage.shape, (32 + 64 // 2 - 1,))
+
+    def test_grouped_replay_collects_and_checks_indirect_outputs(self) -> None:
+        res, torch, hip = self._replay(_grouped())
+        self.assertEqual(res["status"], "ok", res)
+        self.assertTrue(res["finite"])
+        self.assertEqual(hip.launches, 10 + 30)
+        # C and the inout are outputs even though neither is an argument.
+        self.assertEqual(set(res["outputs"]), {"c0", "d0"})
+        self.assertEqual(res["outputs"]["c0"].shape, (4, 4))
+        # Scratch detection still sees three tables plus sizes as user args.
+        self.assertIn((64,), torch.zeros_shapes)
+        nonfinite = _FakeTorch()
+        nonfinite.nonfinite_shapes = {(4, 4)}
+        res, _torch, _hip = self._replay(_grouped(), torch=nonfinite)
+        self.assertEqual(res["status"], "ok")
+        self.assertFalse(res["finite"], "a non-finite C must not pass")
+
+    def test_specialized_int_drops_beside_pointer_tables(self) -> None:
+        launch = _grouped()
+        launch["args"].insert(4, {"name": "stride", "kind": "int", "value": 1})
+        res, _torch, hip = self._replay(launch)
+        self.assertEqual(res["status"], "ok", res)
+        self.assertEqual(hip.launches, 10 + 30)
+
+    def test_undeclared_and_raw_tables_are_refused_before_allocating(self) -> None:
+        for label, values in (("undeclared", None), ("raw", [9876543210, 0])):
+            with self.subTest(label=label):
+                launch = _grouped()
+                launch["args"][0] = {
+                    "name": "group_a_ptrs",
+                    "kind": "tensor",
+                    "dtype": "int64",
+                    "shape": [2],
+                    "stride": [1],
+                    "role": "in",
+                    **({"values": values} if values else {}),
+                }
+                _name, sig = parse_kernel_signature(_GROUPED_LLIR)
+                self.assertTrue(validate_launch(launch, sig))
+                torch = _FakeTorch()
+                res, torch, hip = self._replay(launch, torch=torch)
+                self.assertIn(
+                    label if label == "undeclared" else "raw pointer", res["status"]
+                )
+                self.assertEqual(hip.launches, 0)
+                self.assertEqual(torch.allocations, [])
+                self.assertEqual(torch.tensor_values, [])
+                with self.assertRaises(ValueError):
+                    alloc_launch(_FakeTorch(), launch, 0)
+
+    def test_direct_inout_is_an_output(self) -> None:
+        launch = _grouped()
+        launch["args"][3].update(dtype="float32", role="inout")
+        del launch["args"][3]["values"]
+        res, _torch, _hip = self._replay(launch)
+        self.assertEqual(set(res["outputs"]), {"sizes", "c0", "d0"})
+
+    def test_cuda_mirror_rebuilds_the_same_tables(self) -> None:
+        res, _torch, driver = self._replay(_grouped(), cuda=True)
+        self.assertEqual(res["status"], "ok", res)
+        self.assertEqual(driver.launches, 10 + 30)
+        self.assertEqual(set(res["outputs"]), {"c0", "d0"})
+
+    def test_real_torch_cpu_allocation(self) -> None:
+        # The fakes can't prove as_strided/copy_ semantics, so allocate the
+        # grouped launch for real on the CPU. No kernel launches.
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("plain python3 has no torch")
+        launch = _grouped()
+        launch["device"] = "cpu"
+        launch["buffers"][1].update(
+            dtype="int32", values=list(range(32)), alignment_bytes=64
+        )
+        allocated = alloc_launch(torch, launch, 0)
+        buffers = allocated.buffers
+        self.assertEqual(
+            allocated.tensors["group_a_ptrs"].tolist(), [buffers["a0"].data_ptr(), 0]
+        )
+        self.assertEqual(
+            allocated.tensors["group_b_ptrs"].tolist(),
+            [buffers["b0"].data_ptr(), buffers["a0"].data_ptr() + 64],
+        )
+        for view in buffers.values():
+            self.assertEqual(view.data_ptr() % 64, 0)
+        self.assertEqual(buffers["b0"].stride(), (1, 4))
+        self.assertEqual(buffers["b0"].reshape(-1).tolist(), list(range(32)))
+        self.assertTrue(bool((buffers["c0"] == 0).all()))
+
+
+class _FakeCudaDriver:
+    def __init__(self):
+        self.launches = 0
+
+    def __getattr__(self, name: str):
+        if name == "cuLaunchKernel":
+
+            def _launch(*_args) -> int:
+                self.launches += 1
+                return 0
+
+            return _launch
+        if name.startswith("cu"):
+            return lambda *_args: 0
+        raise AttributeError(name)
 
 
 if __name__ == "__main__":

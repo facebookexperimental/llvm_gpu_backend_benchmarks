@@ -4,7 +4,7 @@
 
 Walks ``<out>/<arch>`` case dirs (grouping multi-kernel ``__kN`` siblings)
 and writes ``metadata.json``: per-kernel launch readiness plus grid, block,
-and per-arg byte summaries, with per-case problem FLOPs (approximate
+per-arg and indirect-buffer byte summaries, with per-case problem FLOPs (approximate
 formulas from each case's ``input_spec``) and arithmetic intensity.
 
 CPU-only; needs no GPU or triton import::
@@ -20,7 +20,8 @@ import os
 import re
 import sys
 
-VERSION = 1
+# Version 2 counts indirect buffers once and emits them per kernel.
+VERSION = 2
 CASE_SUFFIX_RE = re.compile(r"__k\d+$")
 # Threads per warp/wavefront by arch (mirrors launch_hip / launch_cuda).
 WAVEFRONTS = {"gfx950": 64, "gfx942": 64, "gfx1250": 32, "sm90": 32, "sm100": 32}
@@ -61,6 +62,7 @@ _DTYPE_BYTES = {
     "float8_e5m2": 1,
     "float8_e4m3fnuz": 1,
     "float8_e5m2fnuz": 1,
+    "float8_e8m0fnu": 1,
     "float16": 2,
     "bfloat16": 2,
     "half": 2,
@@ -103,20 +105,31 @@ _GENERATED_TOKEN = "@" + "generated"
 _GENERATED_JSON_VALUE = "by triton.benchmarks.tools; regenerate, do not edit"
 
 
+def _logical_nbytes(rec: dict) -> int | None:
+    """Logical bytes of a tensor-like record, not its padded storage."""
+    try:
+        elems = 1
+        for dim in rec.get("shape") or []:
+            elems *= int(dim)
+    except (TypeError, ValueError):
+        return None
+    size = _DTYPE_BYTES.get(str(rec.get("dtype", "")))
+    return elems * size if size is not None else None
+
+
 def _arg_nbytes(rec: dict, sig_entry) -> int | None:
     """Byte size of one recorded arg (tensor dims or scalar width)."""
-    if rec.get("kind") == "tensor":
-        shape = rec.get("shape") or []
-        try:
-            elems = 1
-            for dim in shape:
-                elems *= int(dim)
-        except (TypeError, ValueError):
-            return None
-        size = _DTYPE_BYTES.get(str(rec.get("dtype", "")))
-        return elems * size if size is not None else None
+    if rec.get("kind") in ("tensor", "pointer_table"):
+        return _logical_nbytes(rec)
     _kind, bits = sig_entry
     return bits // 8
+
+
+def _counted(role, nbytes: int) -> tuple[int, int]:
+    """(input, output) bytes for a role; an inout is read and written."""
+    if role == "inout":
+        return nbytes, nbytes
+    return (0, nbytes) if role == "out" else (nbytes, 0)
 
 
 def _launch_details(launch: dict, sig, strip_scratch, wavefront: int) -> dict:
@@ -127,24 +140,38 @@ def _launch_details(launch: dict, sig, strip_scratch, wavefront: int) -> dict:
     ctas = 1
     for dim in grid:
         ctas *= dim
-    args = []
     in_bytes = out_bytes = 0
     exact = True
-    for rec, entry in zip(launch["args"], user_sig):
-        nbytes = _arg_nbytes(rec, entry)
-        args.append({"name": rec.get("name"), "nbytes": nbytes})
+    # A pointer table is a small input; the matrices behind it aren't
+    # arguments, so each declared buffer counts exactly once below however
+    # many tables alias it.
+    records = [
+        (rec.get("role"), _arg_nbytes(rec, entry))
+        for rec, entry in zip(launch["args"], user_sig)
+    ]
+    args = [
+        {"name": rec.get("name"), "nbytes": nbytes}
+        for rec, (_role, nbytes) in zip(launch["args"], records)
+    ]
+    buffers = [
+        {"id": rec.get("id"), "role": rec.get("role"), "nbytes": _logical_nbytes(rec)}
+        for rec in launch.get("buffers") or []
+    ]
+    records.extend((rec["role"], rec["nbytes"]) for rec in buffers)
+    for role, nbytes in records:
         if nbytes is None:
             exact = False
-        elif rec.get("role") == "out":
-            out_bytes += nbytes
         else:
-            in_bytes += nbytes
+            read, written = _counted(role, nbytes)
+            in_bytes += read
+            out_bytes += written
     return {
         "grid": grid,
         "ctas": ctas,
         "threads": int(block["num_warps"]) * wavefront,
         "shared": block.get("shared"),
         "args": args,
+        "buffers": buffers,
         "input_bytes": in_bytes if exact else None,
         "output_bytes": out_bytes if exact else None,
     }

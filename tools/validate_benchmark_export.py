@@ -9,8 +9,9 @@ modules missing required structure. Schema version 2 cases also have to
 carry provenance that agrees with the case, the compiler's target and the
 LLIR (``case_schema`` owns that contract); legacy cases without a schema
 version are listed rather than failed, unless ``--require-current-schema``
-says the selected scope has finished regenerating. This does not parse LLVM
-IR; verify_llir
+says the selected scope has finished regenerating, and legacy cases still
+carrying raw pointer values are listed under ``legacy_unsafe`` for the same
+ratchet. This does not parse LLVM IR; verify_llir
 provides deeper checks. The corpus stores only ``kernel.llir`` per case (the
 LLVM-stage input); reference outputs are never stored.
 
@@ -34,6 +35,7 @@ try:
         case_schema_problems,
         is_legacy_case,
         normalized_target_arch,
+        raw_pointer_problems,
     )
 except ImportError:
     # Plain python3: sibling file in the same directory.
@@ -41,6 +43,7 @@ except ImportError:
         case_schema_problems,
         is_legacy_case,
         normalized_target_arch,
+        raw_pointer_problems,
     )
 
 BENCHMARKS_PREFIX = "fbcode/triton/benchmarks/fbexperimental_triton_tlx_ops"
@@ -324,6 +327,13 @@ def _iter_case_dirs(out_root: str, arch: str, source: str, target: str):
         yield parts[0], parts[1], parts[2], dirpath
 
 
+def _list_legacy(report: dict, name: str, info: dict) -> None:
+    if info and is_legacy_case(info):
+        report["legacy"].append(name)
+        if raw_pointer_problems(info.get("launch")):
+            report["legacy_unsafe"].append(name)
+
+
 def validate_tree(
     out_root: str,
     arch: str,
@@ -334,12 +344,21 @@ def validate_tree(
 ) -> dict:
     """Run checks 2+3 over an export tree. Returns a JSON-serializable report.
 
-    ``legacy`` names the cases that predate schema version 2. They don't fail
-    an ordinary run -- a partial regeneration leaves most of a tree legacy --
-    and ``require_current_schema`` is how a finished scope stops accepting
-    them.
+    ``legacy`` names the cases that predate schema version 2, and
+    ``legacy_unsafe`` the subset still carrying raw pointer values. Neither
+    fails an ordinary run -- a partial regeneration leaves most of a tree
+    legacy, and breaking unrelated scopes wouldn't scrub a single address --
+    while ``require_current_schema`` is how a finished scope stops accepting
+    them. Replay never waits for the ratchet: it refuses raw or undeclared
+    pointer tables unconditionally.
     """
-    report: dict = {"cases": 0, "ok": 0, "failures": {}, "legacy": []}
+    report: dict = {
+        "cases": 0,
+        "ok": 0,
+        "failures": {},
+        "legacy": [],
+        "legacy_unsafe": [],
+    }
     cases = {}
     for s, t, case, cdir in _iter_case_dirs(out_root, arch, source, target):
         name = f"{s}/{t}/{case}"
@@ -367,8 +386,7 @@ def validate_tree(
             info = {}
         key = (info.get("source", s), info.get("target", t), info.get("case", case))
         problems.extend(find_object_id_problems(info))
-        if info and is_legacy_case(info):
-            report["legacy"].append(name)
+        _list_legacy(report, name, info)
         if info:
             problems.extend(
                 case_schema_problems(
@@ -390,6 +408,7 @@ def validate_tree(
         else:
             report["ok"] += 1
     report["legacy"].sort()
+    report["legacy_unsafe"].sort()
     manifest_problems = _manifest_problems(out_root, arch, cases, source, target)
     if manifest_problems:
         report["failures"]["manifest.json"] = manifest_problems
@@ -472,6 +491,13 @@ def main(argv=None) -> int:
             f"provenance: {len(report['legacy'])} "
             f"(e.g. {', '.join(report['legacy'][:5])}); "
             "--require-current-schema fails them"
+        )
+    if report["legacy_unsafe"] and not args.require_current_schema:
+        print(
+            "[validate] WARNING legacy cases carrying raw pointer values, "
+            f"which replay refuses: {len(report['legacy_unsafe'])} "
+            f"({', '.join(report['legacy_unsafe'][:5])}); re-export them "
+            "with declared buffers"
         )
     for name in sorted(report["failures"])[:20]:
         print(f"[validate] FAIL {name}:")

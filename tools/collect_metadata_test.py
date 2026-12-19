@@ -243,7 +243,7 @@ class CollectTest(unittest.TestCase):
     def test_collect(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             doc = collect(self._tree(tmp), "gfx950")
-        self.assertEqual(doc["version"], 1)
+        self.assertEqual(doc["version"], 2)
         self.assertEqual(doc["arch"], "gfx950")
         by_case = {(c["source"], c["target"], c["case"]): c for c in doc["cases"]}
         mm = by_case[("tlx_ops", "mm", "m1")]
@@ -289,6 +289,90 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(doc["summary"]["cases"], 6)
         token = "@" + "generated"
         self.assertTrue(text.splitlines()[1].startswith(f'  "{token}": "by '))
+
+    def test_grouped_bytes_count_buffers_once(self) -> None:
+        def buffer(buffer_id, role, shape):
+            return {
+                "id": buffer_id,
+                "dtype": "float16",
+                "shape": shape,
+                "stride": [shape[1], 1],
+                "role": role,
+                "role_source": "declared",
+                "alignment_bytes": 16,
+            }
+
+        def table(name, entries):
+            return {
+                "name": name,
+                "kind": "pointer_table",
+                "dtype": "int64",
+                "shape": [len(entries)],
+                "stride": [1],
+                "role": "in",
+                "role_source": "declared",
+                "alignment_bytes": 16,
+                "entries": [{"buffer": b, "offset_bytes": 0} for b in entries],
+            }
+
+        launch = {
+            "grid": [2, 1, 1],
+            "block": {"num_warps": 4},
+            "device": "cuda",
+            "args": [
+                # a0 aliases into the second table and must count once.
+                table("group_a_ptrs", ["a0", "b0"]),
+                table("group_c_ptrs", ["c0", "a0", "d0"]),
+                {"name": "n", "kind": "int", "value": 8},
+                {"name": "s", "kind": "float", "value": 1.5},
+            ],
+            "buffers": [
+                buffer("a0", "in", [4, 8]),
+                buffer("b0", "in", [8, 4]),
+                buffer("c0", "out", [4, 4]),
+                buffer("d0", "inout", [2, 2]),
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_case(
+                tmp,
+                "tlx_ops",
+                "grouped_gemm",
+                "g1",
+                launch=launch,
+                spec={"groups": [[4, 4, 8]]},
+            )
+            raw = {
+                **launch,
+                "args": [
+                    {
+                        "name": "group_a_ptrs",
+                        "kind": "tensor",
+                        "dtype": "int64",
+                        "shape": [2],
+                        "stride": [1],
+                        "role": "in",
+                        "values": [9876543210, 0],
+                    },
+                    *launch["args"][1:],
+                ],
+            }
+            _write_case(tmp, "tlx_ops", "grouped_gemm", "raw", launch=raw)
+            undeclared = {**launch, "buffers": []}
+            _write_case(tmp, "tlx_ops", "grouped_gemm", "undeclared", launch=undeclared)
+            doc = collect(tmp, "gfx950")
+        kernels = {c["case"]: c["kernels"][0] for c in doc["cases"]}
+        kernel = kernels["g1"]
+        self.assertEqual(kernel["status"], "ok", kernel)
+        # Tables 16+24, scalars 8, A/B 64+64, inout 8 read; C 32, inout 8 written.
+        self.assertEqual(kernel["input_bytes"], 16 + 24 + 8 + 128 + 8)
+        self.assertEqual(kernel["output_bytes"], 40)
+        self.assertEqual([b["id"] for b in kernel["buffers"]], ["a0", "b0", "c0", "d0"])
+        case = next(c for c in doc["cases"] if c["case"] == "g1")
+        self.assertEqual(case["total_bytes"], kernel["input_bytes"] + 40)
+        self.assertIn("raw pointer", kernels["raw"]["status"])
+        self.assertNotEqual(kernels["undeclared"]["status"], "ok")
+        self.assertEqual(doc["summary"]["replay_ready"], 1)
 
 
 if __name__ == "__main__":

@@ -10,8 +10,10 @@ try:
         case_schema_problems,
         compile_only_provenance,
         is_legacy_case,
+        launch_buffer_problems,
         normalized_target_arch,
         provenance_problems,
+        raw_pointer_problems,
     )
 except ImportError:
     # Plain python3 (no buck packaging): the module lives next to this test.
@@ -20,8 +22,10 @@ except ImportError:
         case_schema_problems,
         compile_only_provenance,
         is_legacy_case,
+        launch_buffer_problems,
         normalized_target_arch,
         provenance_problems,
+        raw_pointer_problems,
     )
 
 # Test identity throughout: these numbers and names are inputs, not claims
@@ -57,6 +61,59 @@ def _case(**overrides) -> dict:
     }
     record.update(overrides)
     return record
+
+
+def _buffer(buffer_id="a0", **overrides) -> dict:
+    rec = {
+        "id": buffer_id,
+        "dtype": "float16",
+        "shape": [4, 8],
+        "stride": [8, 1],
+        "role": "in",
+        "role_source": "declared",
+        "alignment_bytes": 16,
+    }
+    rec.update(overrides)
+    return rec
+
+
+def _table(name="group_a_ptrs", entries=None, **overrides) -> dict:
+    entries = (
+        [{"buffer": "a0", "offset_bytes": 0}, None] if entries is None else entries
+    )
+    rec = {
+        "name": name,
+        "kind": "pointer_table",
+        "dtype": "int64",
+        "shape": [len(entries)],
+        "stride": [1],
+        "role": "in",
+        "role_source": "declared",
+        "alignment_bytes": 16,
+        "entries": entries,
+    }
+    rec.update(overrides)
+    return rec
+
+
+def _indirect_launch() -> dict:
+    return {
+        "block": {"shared": 4096},
+        "args": [
+            _table(),
+            _table("group_c_ptrs", [{"buffer": "c0", "offset_bytes": 0}]),
+            {
+                "name": "sizes",
+                "kind": "tensor",
+                "dtype": "int32",
+                "shape": [3],
+                "stride": [1],
+                "role": "in",
+                "values": [4, 8, 8],
+            },
+        ],
+        "buffers": [_buffer(), _buffer("c0", role="out")],
+    }
 
 
 class CaseSchemaTest(unittest.TestCase):
@@ -186,3 +243,140 @@ class CaseSchemaTest(unittest.TestCase):
                 {k: v for k, v in record.items() if k != "part"},
                 triton_version="3",
             )
+
+    def test_declared_indirect_buffers_pass(self) -> None:
+        launch = _indirect_launch()
+        self.assertEqual(launch_buffer_problems(launch), [])
+        self.assertEqual(case_schema_problems(_case(launch=launch)), [])
+        # Kernel LDS still has to fit the provenance capacity beside them.
+        launch["block"]["shared"] = 65537
+        self.assertTrue(case_schema_problems(_case(launch=launch)))
+
+    def test_buffer_graph_is_checked_whole(self) -> None:
+        def broken(mutate):
+            launch = _indirect_launch()
+            mutate(launch)
+            return launch
+
+        cases = {
+            "duplicate id": lambda x: x["buffers"].append(_buffer()),
+            "orphan": lambda x: x["buffers"].append(_buffer("orphan")),
+            "unknown buffer": lambda x: x["args"][0]["entries"].__setitem__(
+                0, {"buffer": "nope", "offset_bytes": 0}
+            ),
+            "id collides with arg": lambda x: x["buffers"][0].update(id="sizes"),
+            "buffers without tables": lambda x: x.update(args=x["args"][2:]),
+            "entry count": lambda x: x["args"][0].update(shape=[3]),
+            "offset outside storage": lambda x: x["args"][0]["entries"][0].update(
+                offset_bytes=64
+            ),
+            "offset breaks alignment": lambda x: x["args"][0]["entries"][0].update(
+                offset_bytes=2
+            ),
+            "entry extra key": lambda x: x["args"][0]["entries"][0].update(ptr=1),
+            "table values": lambda x: x["args"][0].update(values=[1, 0]),
+            "table dtype": lambda x: x["args"][0].update(dtype="int32"),
+            "table stride": lambda x: x["args"][0].update(stride=[2]),
+            "table shape": lambda x: x["args"][0].update(shape=[2, 1]),
+            "table role": lambda x: x["args"][0].update(role="out"),
+            "table alignment": lambda x: x["args"][0].update(alignment_bytes=24),
+            "unknown role": lambda x: x["buffers"][0].update(role="unknown"),
+            "observed role": lambda x: x["buffers"][0].update(role_source="hashed"),
+            "alignment under element": lambda x: x["buffers"][0].update(
+                dtype="float64", alignment_bytes=4
+            ),
+            "negative stride": lambda x: x["buffers"][0].update(stride=[8, -1]),
+            "zero dim": lambda x: x["buffers"][0].update(shape=[0, 8]),
+            "unknown dtype": lambda x: x["buffers"][0].update(dtype="weird"),
+            "address key": lambda x: x["buffers"][0].update(data_ptr=4096),
+            "integer buffer without values": lambda x: x["buffers"][0].update(
+                dtype="int32"
+            ),
+            "values wrong length": lambda x: x["buffers"][0].update(
+                dtype="int32", values=[1]
+            ),
+            "output values": lambda x: x["buffers"][1].update(values=[0.0] * 32),
+        }
+        for name, mutate in cases.items():
+            with self.subTest(name=name):
+                launch = broken(mutate)
+                self.assertTrue(launch_buffer_problems(launch), name)
+                self.assertTrue(case_schema_problems(_case(launch=launch)), name)
+
+    def test_plain_pointer_tensor_and_legacy_raw_ratchet(self) -> None:
+        for name in ("group_a_ptrs", "group_a_pointers"):
+            plain = {
+                "args": [
+                    {
+                        "name": name,
+                        "kind": "tensor",
+                        "dtype": "int64",
+                        "shape": [2],
+                        "stride": [1],
+                        "role": "in",
+                    }
+                ]
+            }
+            with self.subTest(name=name):
+                self.assertTrue(
+                    any("undeclared" in p for p in launch_buffer_problems(plain))
+                )
+                self.assertTrue(case_schema_problems(_case(launch=plain)))
+                self.assertEqual(raw_pointer_problems(plain), [])
+                plain["args"][0]["values"] = [12345678, 12345776]
+                # A legacy tree lists this rather than failing an unrelated
+                # scope; the ratchet names the raw values, replay refuses it.
+                legacy = {"arch": "gfx942", "launch": plain}
+                self.assertEqual(case_schema_problems(legacy), [])
+                strict = case_schema_problems(legacy, require_current=True)
+                self.assertTrue(any("raw pointer values" in p for p in strict))
+                self.assertTrue(
+                    any("unsafe" in p for p in launch_buffer_problems(plain))
+                )
+
+    def test_aliased_and_strided_integer_buffers(self) -> None:
+        launch = _indirect_launch()
+        launch["args"][0]["entries"][1] = {"buffer": "a0", "offset_bytes": 16}
+        launch["buffers"][0].update(
+            dtype="int32",
+            shape=[2, 3],
+            stride=[1, 4],
+            values=list(range(6)),
+            role="inout",
+        )
+        self.assertEqual(launch_buffer_problems(launch), [])
+
+    def test_values_need_strides_that_do_not_alias(self) -> None:
+        def launch(shape, stride, values):
+            result = _indirect_launch()
+            result["buffers"][0].update(
+                dtype="int32", shape=shape, stride=stride, values=values
+            )
+            return result
+
+        # A zero stride makes torch's copy_ raise; a plain overlap is
+        # worse, because copy_ accepts it and one value overwrites another.
+        for shape, stride, numel in (
+            ([3], [0], 3),
+            ([2, 2], [1, 1], 4),
+            ([2, 3], [2, 1], 6),
+            ([2, 2, 2], [4, 1, 1], 8),
+        ):
+            with self.subTest(shape=shape, stride=stride):
+                problems = launch_buffer_problems(
+                    launch(shape, stride, list(range(numel)))
+                )
+                self.assertTrue(
+                    any("one storage element" in p for p in problems), problems
+                )
+        # Interleaving ranges that never collide, a zero stride on a
+        # singleton, and a broadcast nobody copies values into all pass.
+        self.assertEqual(
+            launch_buffer_problems(launch([3, 2], [2, 3], list(range(6)))), []
+        )
+        self.assertEqual(
+            launch_buffer_problems(launch([1, 3], [0, 1], list(range(3)))), []
+        )
+        broadcast = _indirect_launch()
+        broadcast["buffers"][0].update(shape=[3, 4], stride=[0, 1])
+        self.assertEqual(launch_buffer_problems(broadcast), [])
