@@ -503,9 +503,42 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(names, ["a"])
 
 
+# Test identity: a schema version 2 case needs provenance and a compiler
+# target, and neither is a claim about a real part here.
+_TEST_PROVENANCE = {
+    "kind": "device",
+    "backend": "hip",
+    "arch": "gfx950",
+    "part": "test part (not a real part)",
+    "partition": "test partition (not a real partition)",
+    "compute_units": 100,
+    "compute_unit_kind": "CU",
+    "warp_size": 64,
+    "shared_bytes_per_block": 163840,
+    "reported_name": "test GPU",
+    "reported_arch_id": "gfx950",
+    "numbers_source": "triton_driver",
+    "identity_source": "declared",
+    "detail": "launch_hip_test input",
+    "triton_version": "3.10.0",
+    "launched": None,
+    "timed": None,
+}
+
+
+def _write_kernel(asm):
+    return types.SimpleNamespace(
+        asm=asm,
+        name="k",
+        metadata=types.SimpleNamespace(
+            target=types.SimpleNamespace(backend="hip", arch="gfx950", warp_size=64)
+        ),
+    )
+
+
 class WriteCaseTest(unittest.TestCase):
     def test_launch_recorded(self) -> None:
-        kernel = types.SimpleNamespace(asm={}, name="k")
+        kernel = _write_kernel({})
         with tempfile.TemporaryDirectory() as tmp:
             launch = {"grid": [2, 1, 1], "args": []}
             entry = write_case(
@@ -515,6 +548,7 @@ class WriteCaseTest(unittest.TestCase):
                 case="c",
                 arch="gfx950",
                 source="s",
+                provenance=_TEST_PROVENANCE,
                 launch=launch,
             )
             with open(os.path.join(tmp, "compile.json")) as f:
@@ -523,10 +557,16 @@ class WriteCaseTest(unittest.TestCase):
         self.assertEqual(entry["launch"], launch)
 
     def test_launch_defaults_none(self) -> None:
-        kernel = types.SimpleNamespace(asm={}, name="k")
+        kernel = _write_kernel({})
         with tempfile.TemporaryDirectory() as tmp:
             entry = write_case(
-                tmp, kernel, target="t", case="c", arch="gfx950", source="s"
+                tmp,
+                kernel,
+                target="t",
+                case="c",
+                arch="gfx950",
+                source="s",
+                provenance=_TEST_PROVENANCE,
             )
         self.assertIsNone(entry["launch"])
 
@@ -545,10 +585,16 @@ class WriteCaseTest(unittest.TestCase):
             # longer exported: it must not yield a file or a files entry.
             "ttgir": "module {\n}\n",
         }
-        kernel = types.SimpleNamespace(asm=asm, name="k")
+        kernel = _write_kernel(asm)
         with tempfile.TemporaryDirectory() as tmp:
             entry = write_case(
-                tmp, kernel, target="t", case="c", arch="gfx950", source="s"
+                tmp,
+                kernel,
+                target="t",
+                case="c",
+                arch="gfx950",
+                source="s",
+                provenance=_TEST_PROVENANCE,
             )
             self.assertEqual(set(entry["files"]), {"llir"})
             self.assertFalse(os.path.exists(os.path.join(tmp, "kernel.ttgir")))

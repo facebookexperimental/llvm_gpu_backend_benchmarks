@@ -51,12 +51,16 @@ except ImportError:
     torch = None
 
 try:
-    from triton.benchmarks.tools.capture import CaptureSession, write_case
+    from triton.benchmarks.tools.capture import (
+        CaptureSession,
+        device_provenance,
+        write_case,
+    )
     from triton.benchmarks.tools.launch_hip import _hip, launch_case, REPS, SEED, WARMUP
 except ImportError:
     # Plain python3: sibling files in the same directory.
     # pyrefly: ignore [missing-import]
-    from capture import CaptureSession, write_case
+    from capture import CaptureSession, device_provenance, write_case
 
     # pyrefly: ignore [missing-import]
     from launch_hip import _hip, launch_case, REPS, SEED, WARMUP
@@ -217,6 +221,13 @@ class ParityTest(unittest.TestCase):
                 case=f"n{n}",
                 arch=arch,
                 source="parity",
+                # A temporary test case, not a corpus export: the numbers are
+                # the real device's, the identity says only that a test ran.
+                provenance=device_provenance(
+                    arch,
+                    part="launch_parity_test device (not a part declaration)",
+                    partition="test partition (not a real partition)",
+                ),
                 launch=launch,
             )
             out_bench = torch.empty((n,), dtype=torch.float32, device="cuda")

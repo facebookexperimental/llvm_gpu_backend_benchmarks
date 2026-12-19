@@ -97,6 +97,132 @@ def _write_case(root: str, llir: str = _CLEAN_LLIR) -> str:
     return cdir
 
 
+_PROVENANCE = {
+    "kind": "device",
+    "backend": "hip",
+    "arch": "gfx942",
+    "part": "test part (not a real part)",
+    "partition": "test partition (not a real partition)",
+    "compute_units": 100,
+    "compute_unit_kind": "CU",
+    "warp_size": 64,
+    "shared_bytes_per_block": 65536,
+    "reported_name": "test GPU",
+    "reported_arch_id": "gfx942:xnack-",
+    "numbers_source": "triton_driver",
+    "identity_source": "declared",
+    "detail": "validate_benchmark_export_test input",
+    "triton_version": "3.10.0",
+    "launched": None,
+    "timed": None,
+}
+
+
+def _make_current(root: str, mutate=None) -> None:
+    """Turn the legacy fixture into a schema version 2 case and manifest."""
+    cdir = os.path.join(root, "gfx942", "tlx_ops", "mm", "case1")
+    with open(os.path.join(cdir, "compile.json")) as f:
+        info = json.load(f)
+    info.update(
+        schema_version=2,
+        target_arch="gfx942",
+        provenance=dict(_PROVENANCE),
+        launch={"block": {"shared": 4096}},
+    )
+    if mutate is not None:
+        mutate(info)
+    with open(os.path.join(cdir, "compile.json"), "w") as f:
+        json.dump(info, f)
+    manifest_path = os.path.join(root, "gfx942", "manifest.json")
+    with open(manifest_path) as f:
+        manifest = json.load(f)
+    manifest["artifacts"] = [info]
+    with open(manifest_path, "w") as f:
+        json.dump(manifest, f)
+
+
+class SchemaTest(unittest.TestCase):
+    def test_legacy_tree_passes_with_a_listing_until_required(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_case(tmp)
+            report = validate_tree(tmp, "gfx942")
+            self.assertEqual(report["failures"], {})
+            self.assertEqual(report["legacy"], ["tlx_ops/mm/case1"])
+            self.assertEqual(main(["--arch", "gfx942", "--out", tmp]), 0)
+            strict = validate_tree(tmp, "gfx942", require_current_schema=True)
+            self.assertIn("tlx_ops/mm/case1", strict["failures"])
+            self.assertEqual(
+                main(["--arch", "gfx942", "--out", tmp, "--require-current-schema"]),
+                1,
+            )
+            # A scope with no legacy cases isn't held back by the rest.
+            self.assertEqual(
+                validate_tree(
+                    tmp, "gfx942", "tlx_tutorials", require_current_schema=True
+                )["legacy"],
+                [],
+            )
+
+    def test_current_case_passes_the_ratchet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_case(tmp)
+            _make_current(tmp)
+            report = validate_tree(tmp, "gfx942", require_current_schema=True)
+            self.assertEqual(report["failures"], {})
+            self.assertEqual(report["legacy"], [])
+
+    def test_malformed_and_unknown_versions_hard_fail(self) -> None:
+        mutations = {
+            "unknown version": lambda i: i.update(schema_version=3),
+            "no provenance": lambda i: i.pop("provenance"),
+            "null target": lambda i: i.update(target_arch=None),
+            "bool units": lambda i: i["provenance"].update(compute_units=True),
+            "wrong warp": lambda i: i["provenance"].update(warp_size=32),
+            "shared over capacity": lambda i: i.update(
+                launch={"block": {"shared": 65537}}
+            ),
+            "compile_only launched": lambda i: i["provenance"].update(
+                kind="compile_only",
+                numbers_source="declared_profile",
+                reported_name=None,
+                reported_arch_id=None,
+                launched=True,
+                timed=False,
+            ),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                _write_case(tmp)
+                _make_current(tmp, mutate)
+                report = validate_tree(tmp, "gfx942")
+                self.assertIn("tlx_ops/mm/case1", report["failures"])
+
+    def test_llir_triple_and_manifest_provenance_must_agree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_case(
+                tmp,
+                llir=_CLEAN_LLIR.replace("amdgcn-amd-amdhsa", "amdgpu9.50-amd-amdhsa"),
+            )
+            _make_current(tmp)
+            self.assertIn("tlx_ops/mm/case1", validate_tree(tmp, "gfx942")["failures"])
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_case(tmp)
+            _make_current(tmp)
+            path = os.path.join(tmp, "gfx942", "manifest.json")
+            with open(path) as f:
+                manifest = json.load(f)
+            manifest["artifacts"][0]["provenance"]["part"] = "another test part"
+            with open(path, "w") as f:
+                json.dump(manifest, f)
+            report = validate_tree(tmp, "gfx942")
+            self.assertTrue(
+                any(
+                    "provenance disagree" in p
+                    for p in report["failures"]["manifest.json"]
+                )
+            )
+
+
 class GateTest(unittest.TestCase):
     def test_benchmark_only(self) -> None:
         ok = [

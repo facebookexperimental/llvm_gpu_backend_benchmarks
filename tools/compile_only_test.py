@@ -6,7 +6,7 @@ import dataclasses
 import inspect
 import unittest
 
-from triton.benchmarks.tools.capture import record_launch
+from triton.benchmarks.tools.capture import compile_only_provenance, record_launch
 from triton.benchmarks.tools.compile_only import (
     compile_jit,
     declared_roles,
@@ -47,6 +47,12 @@ class CompileOnlyTest(unittest.TestCase):
         self.assertEqual(record["backend"], "hip")
         self.assertEqual(record["part"], PROFILE.part)
         self.assertEqual(record["partition"], PROFILE.partition)
+        provenance = compile_only_provenance(record, triton_version="3.10.0")
+        self.assertEqual(provenance["compute_units"], PROFILE.num_cus)
+        self.assertEqual(provenance["shared_bytes_per_block"], PROFILE.lds_bytes)
+        self.assertEqual(provenance["numbers_source"], "declared_profile")
+        self.assertIsNone(provenance["reported_name"])
+        self.assertEqual((provenance["launched"], provenance["timed"]), (False, False))
 
     def test_declared_roles_must_name_real_args(self) -> None:
         self.assertEqual(

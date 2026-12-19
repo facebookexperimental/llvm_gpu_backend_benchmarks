@@ -5,7 +5,12 @@
 Require complete, nonempty manifest coverage, matching architecture and case
 identities, agreement with compile.json, and hashes matching artifact contents.
 Reject missing kernels, ready-export failures, location remnants, and LLVM
-modules missing required structure. This does not parse LLVM IR; verify_llir
+modules missing required structure. Schema version 2 cases also have to
+carry provenance that agrees with the case, the compiler's target and the
+LLIR (``case_schema`` owns that contract); legacy cases without a schema
+version are listed rather than failed, unless ``--require-current-schema``
+says the selected scope has finished regenerating. This does not parse LLVM
+IR; verify_llir
 provides deeper checks. The corpus stores only ``kernel.llir`` per case (the
 LLVM-stage input); reference outputs are never stored.
 
@@ -23,6 +28,20 @@ import json
 import os
 import re
 import sys
+
+try:
+    from triton.benchmarks.tools.case_schema import (
+        case_schema_problems,
+        is_legacy_case,
+        normalized_target_arch,
+    )
+except ImportError:
+    # Plain python3: sibling file in the same directory.
+    from case_schema import (  # pyrefly: ignore [missing-import]
+        case_schema_problems,
+        is_legacy_case,
+        normalized_target_arch,
+    )
 
 BENCHMARKS_PREFIX = "fbcode/triton/benchmarks/fbexperimental_triton_tlx_ops"
 
@@ -210,15 +229,25 @@ def _manifest_entry(entry: dict, cases: dict, arch: str) -> tuple[tuple, list[st
     # compiler actually targeted. Only the second catches a corpus compiled
     # for the build host and filed under another architecture.
     for record in (entry, info):
-        target_arch = record.get("target_arch")
-        # NVIDIA targets carry the capability as an int (90 for sm90).
-        if isinstance(target_arch, int):
-            target_arch = f"sm{target_arch}"
+        # Legacy records may not carry a target at all; case_schema is what
+        # makes it required, and only for version 2.
+        target_arch = normalized_target_arch(record.get("target_arch"))
         if target_arch is not None and target_arch != arch:
             problems.append(
                 f"{name}: compiled for {target_arch!r}, filed under {arch!r}"
             )
             break
+    problems.extend(
+        f"{name}: manifest {problem}"
+        for problem in case_schema_problems(entry, expected_arch=arch)
+    )
+    if (entry.get("schema_version"), entry.get("provenance")) != (
+        info.get("schema_version"),
+        info.get("provenance"),
+    ):
+        problems.append(
+            f"{name}: manifest schema_version/provenance disagree with compile.json"
+        )
     if not entry.get("files") or entry.get("files") != info.get("files"):
         problems.append(f"{name}: manifest file records disagree with compile.json")
     problems.extend(f"{name}: {problem}" for problem in find_object_id_problems(entry))
@@ -295,25 +324,40 @@ def _iter_case_dirs(out_root: str, arch: str, source: str, target: str):
         yield parts[0], parts[1], parts[2], dirpath
 
 
-def validate_tree(out_root: str, arch: str, source: str = "", target: str = "") -> dict:
-    """Run checks 2+3 over an export tree. Returns a JSON-serializable report."""
-    report: dict = {"cases": 0, "ok": 0, "failures": {}}
+def validate_tree(
+    out_root: str,
+    arch: str,
+    source: str = "",
+    target: str = "",
+    *,
+    require_current_schema: bool = False,
+) -> dict:
+    """Run checks 2+3 over an export tree. Returns a JSON-serializable report.
+
+    ``legacy`` names the cases that predate schema version 2. They don't fail
+    an ordinary run -- a partial regeneration leaves most of a tree legacy --
+    and ``require_current_schema`` is how a finished scope stops accepting
+    them.
+    """
+    report: dict = {"cases": 0, "ok": 0, "failures": {}, "legacy": []}
     cases = {}
     for s, t, case, cdir in _iter_case_dirs(out_root, arch, source, target):
         name = f"{s}/{t}/{case}"
         problems = []
+        llir = None
         for filename in _KERNEL_FILES:
             fpath = os.path.join(cdir, filename)
             if not os.path.isfile(fpath):
                 continue
             with open(fpath) as f:
                 text = f.read()
+            if filename == "kernel.llir":
+                llir = text
             problems.extend(find_loc_problems(filename, text))
             problems.extend(find_generated_problems(filename, text))
         llir_path = os.path.join(cdir, "kernel.llir")
-        if os.path.isfile(llir_path):
-            with open(llir_path) as f:
-                problems.extend(check_llir_structure(f.read(), arch))
+        if llir is not None:
+            problems.extend(check_llir_structure(llir, arch))
         problems.extend(check_hashes(cdir))
         if not os.path.isfile(llir_path):
             problems.append("missing kernel.llir")
@@ -323,6 +367,17 @@ def validate_tree(out_root: str, arch: str, source: str = "", target: str = "") 
             info = {}
         key = (info.get("source", s), info.get("target", t), info.get("case", case))
         problems.extend(find_object_id_problems(info))
+        if info and is_legacy_case(info):
+            report["legacy"].append(name)
+        if info:
+            problems.extend(
+                case_schema_problems(
+                    info,
+                    expected_arch=arch,
+                    llir=llir,
+                    require_current=require_current_schema,
+                )
+            )
         if not all(isinstance(part, str) and part for part in key):
             problems.append("invalid compile.json case identity")
         elif key in cases:
@@ -334,6 +389,7 @@ def validate_tree(out_root: str, arch: str, source: str = "", target: str = "") 
             report["failures"][name] = problems
         else:
             report["ok"] += 1
+    report["legacy"].sort()
     manifest_problems = _manifest_problems(out_root, arch, cases, source, target)
     if manifest_problems:
         report["failures"]["manifest.json"] = manifest_problems
@@ -352,6 +408,12 @@ def main(argv=None) -> int:
         "--source", default="", help="limit to one source (e.g. tlx_ops)"
     )
     parser.add_argument("--target", default="", help="limit to one op (e.g. mm)")
+    parser.add_argument(
+        "--require-current-schema",
+        action="store_true",
+        help="fail legacy cases without schema_version 2 provenance in the "
+        "selected scope, instead of listing them",
+    )
     parser.add_argument(
         "--changed-files",
         default="",
@@ -391,12 +453,26 @@ def main(argv=None) -> int:
                 failed = True
             print(f"[validate] {status} {key}: {sorted(names)}")
 
-    report = validate_tree(args.out, args.arch, args.source, args.target)
+    report = validate_tree(
+        args.out,
+        args.arch,
+        args.source,
+        args.target,
+        require_current_schema=args.require_current_schema,
+    )
     n_failed = len(report["failures"])
     print(
-        f"[validate] cases={report['cases']} ok={report['ok']} failed={n_failed}",
+        f"[validate] cases={report['cases']} ok={report['ok']} failed={n_failed} "
+        f"legacy={len(report['legacy'])}",
         flush=True,
     )
+    if report["legacy"] and not args.require_current_schema:
+        print(
+            "[validate] WARNING legacy cases without schema_version 2 "
+            f"provenance: {len(report['legacy'])} "
+            f"(e.g. {', '.join(report['legacy'][:5])}); "
+            "--require-current-schema fails them"
+        )
     for name in sorted(report["failures"])[:20]:
         print(f"[validate] FAIL {name}:")
         for p in report["failures"][name][:10]:

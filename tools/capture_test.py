@@ -2,6 +2,9 @@
 
 """Tests for the inductor-template capture hook in capture.py."""
 
+import argparse
+import contextlib
+import inspect
 import json
 import sys
 import tempfile
@@ -11,6 +14,8 @@ from pathlib import Path
 
 try:
     from triton.benchmarks.tools.capture import (
+        _device_provenance,
+        add_device_identity_arguments,
         amd_codegen_options,
         append_run_manifest,
         CaptureSession,
@@ -18,12 +23,15 @@ try:
         GENERATED_JSON_VALUE,
         GENERATED_TOKEN,
         normalize_winner_config,
+        require_device_identity,
         write_case,
     )
 except ImportError:
     # Plain python3 (no buck packaging): the module lives next to this test.
     # pyrefly: ignore [missing-import]
     from capture import (
+        _device_provenance,
+        add_device_identity_arguments,
         amd_codegen_options,
         append_run_manifest,
         CaptureSession,
@@ -31,6 +39,7 @@ except ImportError:
         GENERATED_JSON_VALUE,
         GENERATED_TOKEN,
         normalize_winner_config,
+        require_device_identity,
         write_case,
     )
 
@@ -89,6 +98,9 @@ class _FakeTarget:
         self.backend = backend
         self.arch = arch
 
+    def __repr__(self) -> str:
+        return f"GPUTarget(backend={self.backend!r}, arch={self.arch!r})"
+
 
 class _FakeMetadata:
     num_warps = 8
@@ -129,6 +141,88 @@ class CodegenOptionsTest(unittest.TestCase):
         )
 
 
+def _provenance(arch="gfx942", **overrides):
+    """Device provenance from a fake query; the identity is a test input."""
+    hip = arch.startswith("gfx")
+    query = {
+        "part": "test part (not a real part)",
+        "partition": "test partition (not a real partition)",
+        "device": 0,
+        "properties": types.SimpleNamespace(
+            name="test GPU",
+            gcnArchName=f"{arch}:xnack-",
+            major=9,
+            minor=0,
+            # Torch's static budget, which the capacity must not come from.
+            shared_mem_per_block=49152,
+        ),
+        "driver_properties": {
+            "multiprocessor_count": 100,
+            "max_shared_mem": 65536 if hip else 232448,
+            "warpSize": 64 if arch in ("gfx942", "gfx950") else 32,
+        },
+        "target": types.SimpleNamespace(
+            backend="hip" if hip else "cuda",
+            arch=arch if hip else int(arch.removeprefix("sm")),
+            warp_size=64 if arch in ("gfx942", "gfx950") else 32,
+        ),
+        "triton_version": "3.10.0",
+    }
+    query.update(overrides)
+    return _device_provenance(arch, **query)
+
+
+def _kernel(arch="gfx942"):
+    kernel = _FakeKernel()
+    kernel.metadata = types.SimpleNamespace(
+        target=_FakeTarget("hip" if arch.startswith("gfx") else "cuda", arch)
+    )
+    return kernel
+
+
+class DeviceProvenanceTest(unittest.TestCase):
+    def test_numbers_come_from_the_driver_and_identity_from_the_caller(self) -> None:
+        provenance = _provenance()
+        self.assertEqual(provenance["compute_units"], 100)
+        self.assertEqual(provenance["compute_unit_kind"], "CU")
+        self.assertEqual(provenance["shared_bytes_per_block"], 65536)
+        self.assertEqual(provenance["reported_arch_id"], "gfx942:xnack-")
+        self.assertEqual(provenance["numbers_source"], "triton_driver")
+        self.assertEqual(provenance["identity_source"], "declared")
+        self.assertIsNone(provenance["launched"])
+        nvidia = _provenance("sm90")
+        self.assertEqual(nvidia["compute_unit_kind"], "SM")
+        # Opt-in shared memory, not torch's static 49152-byte budget.
+        self.assertEqual(nvidia["shared_bytes_per_block"], 232448)
+        self.assertEqual(nvidia["reported_arch_id"], "9.0")
+
+    def test_a_device_for_another_arch_fails(self) -> None:
+        with self.assertRaises(RuntimeError):
+            _provenance(
+                properties=types.SimpleNamespace(
+                    name="test GPU", gcnArchName="gfx950", major=9, minor=0
+                )
+            )
+        with self.assertRaises(RuntimeError):
+            _provenance(driver_properties={"multiprocessor_count": 100})
+
+    def test_live_identity_has_no_default(self) -> None:
+        parser = argparse.ArgumentParser()
+        add_device_identity_arguments(parser)
+        for argv in ([], ["--device-part", "p"], ["--device-partition", "full"]):
+            with (
+                self.subTest(argv=argv),
+                self.assertRaises(SystemExit),
+                open("/dev/null", "w") as devnull,
+            ):
+                with contextlib.redirect_stderr(devnull):
+                    require_device_identity(parser, parser.parse_args(argv))
+        args = parser.parse_args(
+            ["--device-part", " test part ", "--device-partition", "full"]
+        )
+        self.assertEqual(require_device_identity(parser, args), ("test part", "full"))
+
+
 class WriteCaseTest(unittest.TestCase):
     def test_same_kernel_writes_identical_metadata_without_timestamp(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -138,8 +232,11 @@ class WriteCaseTest(unittest.TestCase):
                 "source": "tlx_ops",
                 "target": "mm",
                 "case": "case",
+                "provenance": _provenance(),
             }
-            entry = write_case(directory, _FakeKernel(), **options)
+            entry = write_case(directory, _kernel(), **options)
+            self.assertEqual(entry["schema_version"], 2)
+            self.assertEqual(entry["provenance"], options["provenance"])
             self.assertNotIn("exported_at", entry)
             self.assertNotIn(GENERATED_TOKEN, entry)
             first = path.read_bytes()
@@ -152,7 +249,7 @@ class WriteCaseTest(unittest.TestCase):
                 first.decode().splitlines()[1],
                 f'  "{GENERATED_TOKEN}": "{GENERATED_JSON_VALUE}",',
             )
-            write_case(directory, _FakeKernel(), **options)
+            write_case(directory, _kernel(), **options)
             self.assertEqual(path.read_bytes(), first)
 
     def test_winner_config_is_normalized_to_canonical_json(self) -> None:
@@ -177,15 +274,82 @@ class WriteCaseTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 write_case(
                     directory,
-                    _FakeKernel(),
+                    _kernel(),
                     arch="gfx942",
                     source="tlx_ops",
                     target="mm",
                     case="case",
+                    provenance=_provenance(),
                     extra={
                         "winner_config": "<triton.runtime.autotuner.Config object at 0x1>"
                     },
                 )
+
+    def test_provenance_is_required_and_checked_before_writing(self) -> None:
+        options = {
+            "arch": "gfx942",
+            "source": "tlx_ops",
+            "target": "mm",
+            "case": "case",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            # No default to fall back to.
+            self.assertEqual(
+                inspect.signature(write_case).parameters["provenance"].default,
+                inspect.Parameter.empty,
+            )
+            out = Path(directory) / "case"
+            for name, kernel, provenance, launch in (
+                # The compiler didn't say what it targeted.
+                ("no target", _FakeKernel(), _provenance(), None),
+                (
+                    "shared doesn't fit",
+                    _kernel(),
+                    _provenance(),
+                    {"block": {"shared": 65537}},
+                ),
+                ("other arch", _kernel(), _provenance("gfx950"), None),
+            ):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    write_case(
+                        str(out),
+                        kernel,
+                        provenance=provenance,
+                        launch=launch,
+                        **options,
+                    )
+                self.assertFalse(out.exists())
+
+    def test_manifest_keeps_provenance_per_case(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            arch_dir = Path(directory, "gfx942")
+            arch_dir.mkdir()
+            (arch_dir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "arch": "gfx942",
+                        "provenance": {"part": "a stale top-level claim"},
+                        "artifacts": [],
+                        "failures": [],
+                    }
+                )
+            )
+            entry = write_case(
+                str(arch_dir / "tlx_ops/mm/case"),
+                _kernel(),
+                arch="gfx942",
+                source="tlx_ops",
+                target="mm",
+                case="case",
+                provenance=_provenance(),
+            )
+            append_run_manifest(directory, "gfx942", "tlx_ops", [entry], [])
+            manifest = json.loads((arch_dir / "manifest.json").read_text())
+            self.assertNotIn("provenance", manifest)
+            self.assertEqual(manifest["artifacts"][0]["schema_version"], 2)
+            self.assertEqual(
+                manifest["artifacts"][0]["provenance"], entry["provenance"]
+            )
 
 
 def _launcher_with_kernel(kernel):

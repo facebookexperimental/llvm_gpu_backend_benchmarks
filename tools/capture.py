@@ -44,6 +44,26 @@ import re
 import shutil
 from pathlib import Path
 
+try:
+    from triton.benchmarks.tools.case_schema import (
+        backend_for_arch,
+        case_schema_problems,
+        compile_only_provenance as compile_only_provenance,
+        CURRENT_SCHEMA_VERSION,
+        normalized_target_arch,
+        provenance_problems,
+    )
+except ImportError:
+    # Plain python3: sibling file in the same directory.
+    from case_schema import (  # pyrefly: ignore [missing-import]
+        backend_for_arch,
+        case_schema_problems,
+        compile_only_provenance as compile_only_provenance,  # noqa: F401
+        CURRENT_SCHEMA_VERSION,
+        normalized_target_arch,
+        provenance_problems,
+    )
+
 MANIFEST_VERSION = 1
 
 # Stage preference order: llir is the deliverable. The backend reference
@@ -132,6 +152,143 @@ def probe_arch_id() -> str:
     except Exception as e:
         parts.append(f"target-probe-error:{e!r}")
     return " ".join(parts)
+
+
+def add_device_identity_arguments(parser) -> None:
+    """The declared part/partition flags every live exporter carries.
+
+    Neither is ``required=True``: a compile-only mode takes both from its
+    device profile, and a dry run exports nothing. The exporter calls
+    :func:`require_device_identity` on the path that actually runs a device.
+    """
+    parser.add_argument(
+        "--device-part",
+        help="declared GPU part for a live export (the driver doesn't know it)",
+    )
+    parser.add_argument(
+        "--device-partition",
+        help="declared GPU partition for a live export ('full' when unpartitioned)",
+    )
+
+
+def require_device_identity(parser, args) -> tuple[str, str]:
+    """The declared (part, partition), or the parser's error naming what's missing."""
+    part = (args.device_part or "").strip()
+    partition = (args.device_partition or "").strip()
+    if not part or not partition:
+        parser.error(
+            "a live export requires --device-part and --device-partition "
+            "('full' when unpartitioned): the driver reports numbers, not "
+            "the part or the partition, and this tool won't guess either"
+        )
+    return part, partition
+
+
+def _device_provenance(
+    arch: str,
+    *,
+    part: str,
+    partition: str,
+    device: int,
+    properties,
+    driver_properties: dict,
+    target,
+    triton_version: str,
+) -> dict:
+    backend = backend_for_arch(arch)
+    if backend is None:
+        raise ValueError(f"unknown arch {arch!r}")
+    target_arch = normalized_target_arch(getattr(target, "arch", None))
+    if getattr(target, "backend", None) != backend or target_arch != arch:
+        raise RuntimeError(
+            f"the Triton driver targets {getattr(target, 'backend', None)!r}/"
+            f"{target_arch!r}, not {backend!r}/{arch!r}"
+        )
+    missing = [
+        field
+        for field in ("multiprocessor_count", "max_shared_mem", "warpSize")
+        if field not in driver_properties
+    ]
+    if missing:
+        raise RuntimeError(f"the Triton driver didn't report {missing} for {arch}")
+    if driver_properties["warpSize"] != getattr(target, "warp_size", None):
+        raise RuntimeError(
+            f"the Triton driver reports warp size {driver_properties['warpSize']!r} "
+            f"but its target says {getattr(target, 'warp_size', None)!r}"
+        )
+    if backend == "hip":
+        reported_arch_id = str(getattr(properties, "gcnArchName", "") or "")
+    else:
+        reported_arch_id = (
+            f"{getattr(properties, 'major', '')}.{getattr(properties, 'minor', '')}"
+        )
+    provenance = {
+        "kind": "device",
+        "backend": backend,
+        "arch": arch,
+        "part": part,
+        "partition": partition,
+        "compute_units": driver_properties["multiprocessor_count"],
+        "compute_unit_kind": "CU" if backend == "hip" else "SM",
+        "warp_size": driver_properties["warpSize"],
+        "shared_bytes_per_block": driver_properties["max_shared_mem"],
+        "reported_name": str(getattr(properties, "name", "") or ""),
+        "reported_arch_id": reported_arch_id,
+        "numbers_source": "triton_driver",
+        "identity_source": "declared",
+        "detail": (
+            f"logical device {device}: numbers and target from the Triton "
+            "driver, reported name and arch id from torch, part and "
+            "partition declared by the caller"
+        ),
+        "triton_version": triton_version,
+        # Capture hooks also see compiles and retained tuning alternatives,
+        # so one run-level object can't honestly claim either per case.
+        "launched": None,
+        "timed": None,
+    }
+    problems = provenance_problems(provenance, arch)
+    if problems:
+        raise RuntimeError(
+            f"device {device} doesn't match the requested {arch}: "
+            + "; ".join(problems)
+        )
+    return provenance
+
+
+def device_provenance(arch: str, *, part: str, partition: str, device: int = 0) -> dict:
+    """Version 2 provenance for a live export on ``device``.
+
+    The numbers come from Triton's driver rather than torch, because torch's
+    ``shared_mem_per_block`` is the static CUDA budget: recording it as the
+    capacity would reject perfectly legal opt-in shared memory. Torch only
+    supplies what the device called itself. ``part`` and ``partition`` stay
+    the caller's declaration, since neither library knows them.
+    """
+    import torch
+    import triton
+    from triton.runtime.driver import driver
+
+    # The concrete drivers carry `utils`; their shared base doesn't declare it.
+    utils = getattr(driver.active, "utils")  # noqa: B009
+    # get_current_target describes the current device, so the numbers and
+    # the target only describe one device when those are the same device.
+    # The GPU drivers set get_current_device to torch.cuda.current_device,
+    # but DriverBase doesn't declare it, so ask torch directly.
+    if torch.cuda.current_device() != device:
+        raise RuntimeError(
+            f"the current device isn't {device}; the exporters run on logical device 0"
+        )
+    return _device_provenance(
+        arch,
+        part=part,
+        partition=partition,
+        device=device,
+        properties=torch.cuda.get_device_properties(device),
+        driver_properties=utils.get_device_properties(device),
+        target=driver.active.get_current_target(),
+        triton_version=str(triton.__version__),
+    )
 
 
 def timed_launch(torch, fn) -> float | None:
@@ -579,24 +736,33 @@ def write_case(
     case: str,
     arch: str,
     source: str,
+    provenance: dict,
     input_spec: dict | None = None,
     extra: dict | None = None,
     launch: dict | None = None,
 ) -> dict:
-    """Write one captured kernel's artifacts + compile.json. Returns the manifest entry."""
+    """Write one captured kernel's artifacts + compile.json. Returns the manifest entry.
+
+    ``provenance`` has no default and this function won't invent one: a live
+    exporter passes :func:`device_provenance`, a compile-only one passes
+    ``compile_only_provenance(profile.record(), ...)``. The whole record is
+    checked against ``case_schema`` before anything reaches disk, so an
+    export that the validator would reject fails at the case that caused it
+    rather than at the end of a long run.
+    """
     extra = dict(extra) if extra else {}
     if "winner_config" in extra:
         extra["winner_config"] = normalize_winner_config(extra["winner_config"])
-    os.makedirs(out_dir, exist_ok=True)
     asm = getattr(kernel, "asm", {}) or {}
-    files: dict[str, dict] = {}
-    for stage in STAGES:
-        if stage in asm and isinstance(asm[stage], str):
-            fname = f"kernel.{stage}"
-            text = mark_generated(stage, asm[stage])
-            with open(os.path.join(out_dir, fname), "w") as f:
-                f.write(text)
-            files[stage] = {"file": fname, "sha256": sha256_text(text)}
+    texts = {
+        stage: mark_generated(stage, asm[stage])
+        for stage in STAGES
+        if stage in asm and isinstance(asm[stage], str)
+    }
+    files = {
+        stage: {"file": f"kernel.{stage}", "sha256": sha256_text(text)}
+        for stage, text in texts.items()
+    }
     desc = describe_compiled(kernel)
     # stages_present mirrors what was exported (files above), not every
     # stage the compiler produced: asm still carries ttgir at runtime (used
@@ -605,6 +771,8 @@ def write_case(
     desc["stages_present"] = sorted(files.keys())
     entry = {
         "manifest_version": MANIFEST_VERSION,
+        "schema_version": CURRENT_SCHEMA_VERSION,
+        "provenance": dict(provenance) if isinstance(provenance, dict) else provenance,
         "arch": arch,
         "source": source,
         "target": target,
@@ -617,6 +785,13 @@ def write_case(
         "input_spec": input_spec or {},
         "extra": extra or {},
     }
+    problems = case_schema_problems(entry, llir=texts.get("llir"))
+    if problems:
+        raise ValueError(f"{source}/{target}/{case}: " + "; ".join(problems))
+    os.makedirs(out_dir, exist_ok=True)
+    for stage, text in texts.items():
+        with open(os.path.join(out_dir, files[stage]["file"]), "w") as f:
+            f.write(text)
     with open(os.path.join(out_dir, "compile.json"), "w") as f:
         json.dump(with_generated_marker(entry), f, indent=2, sort_keys=True)
         f.write("\n")
@@ -1046,6 +1221,9 @@ def write_run_manifest(
 def _write_manifest(out_root: str, arch: str, manifest: dict) -> str:
     path = os.path.join(out_root, arch, "manifest.json")
     manifest.pop("exported_at", None)
+    # Provenance is per case: a partial manifest can mix parts, so a stale
+    # top-level copy from an older writer would be a claim nobody made.
+    manifest.pop("provenance", None)
     for entry in manifest["artifacts"]:
         entry.pop("exported_at", None)
     os.makedirs(os.path.dirname(path), exist_ok=True)
