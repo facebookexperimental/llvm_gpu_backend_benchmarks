@@ -14,7 +14,10 @@ from pathlib import Path
 
 try:
     from triton.benchmarks.tools.capture import (
+        _compile_wrapper,
         _device_provenance,
+        _launcher_wrapper,
+        _run_wrapper,
         add_device_identity_arguments,
         amd_codegen_options,
         append_run_manifest,
@@ -33,7 +36,10 @@ except ImportError:
     # Plain python3 (no buck packaging): the module lives next to this test.
     # pyrefly: ignore [missing-import]
     from capture import (
+        _compile_wrapper,
         _device_provenance,
+        _launcher_wrapper,
+        _run_wrapper,
         add_device_identity_arguments,
         amd_codegen_options,
         append_run_manifest,
@@ -400,14 +406,14 @@ def _stub_heuristics(cls):
 
 
 class CaptureAutotunerTest(unittest.TestCase):
-    def _enter(self, autotuner):
+    def _enter(self, autotuner, on_capture=None):
         stubs, module = _stub_heuristics(type(autotuner))
         saved = {}
         for name, stub in {**stubs, _HEURISTICS_PATH: module}.items():
             saved[name] = sys.modules.get(name, None)
             sys.modules[name] = stub
         self.addCleanup(self._restore_modules, saved)
-        session = CaptureSession()
+        session = CaptureSession(on_capture=on_capture)
         session.__enter__()
         self.addCleanup(session.__exit__, None, None, None)
         return session
@@ -476,6 +482,68 @@ class CaptureAutotunerTest(unittest.TestCase):
         autotuner.run(*args, 256, 1, 1, stream=0)
         self.assertEqual(session.kernels, [("triton_tem_fused_mm_0", kernel)])
         self.assertEqual(session.launches[id(kernel)]["grid"], [256, 1, 1])
+
+    def test_on_capture_sees_the_kernel_and_launch_before_run_returns(self) -> None:
+        seen = []
+        autotuner, kernel = self._autotuner()
+        session = self._enter(
+            autotuner,
+            on_capture=lambda compiled: seen.append(
+                (compiled, dict(session.launches[id(compiled)]))
+            ),
+        )
+        args = (_FakeTensor(), _FakeTensor(), _FakeTensor())
+        autotuner.run(*args, 512, 1, 1, stream=0)
+        # The callback has already run by the time the hook returns, and a
+        # relaunch reports again because the latest launch changed.
+        self.assertEqual(
+            [(k, launch["grid"]) for k, launch in seen], [(kernel, [512, 1, 1])]
+        )
+        autotuner.run(*args, 256, 1, 1, stream=0)
+        self.assertEqual(
+            [launch["grid"] for _, launch in seen], [[512, 1, 1], [256, 1, 1]]
+        )
+
+
+class CaptureCallbackTest(unittest.TestCase):
+    def test_run_reports_relaunches_and_compile_hooks_report_new_kernels(self) -> None:
+        seen = []
+        kernel = _FakeKernel()
+        session = CaptureSession(
+            on_capture=lambda compiled: seen.append(
+                (compiled, id(compiled) in session.launches)
+            )
+        )
+        run = _run_wrapper(session, lambda fn, *args, **kwargs: kernel)
+        args = (_FakeTensor(), _FakeTensor(), _FakeTensor())
+        self.assertIs(run(_FakeJitFn(), *args, grid=(8, 1, 1)), kernel)
+        self.assertIs(run(_FakeJitFn(), *args, grid=(4, 1, 1)), kernel)
+        self.assertEqual(seen, [(kernel, True), (kernel, True)])
+        self.assertEqual(len(session.kernels), 1)
+
+        compiled = _FakeKernel()
+        compile_kernel = _compile_wrapper(session, lambda *args, **kwargs: compiled)
+        compile_kernel()
+        compile_kernel()
+        self.assertEqual(seen[-1], (compiled, False))
+        self.assertEqual(len(seen), 3)
+
+        static = _FakeKernel()
+        make_launcher = _launcher_wrapper(session, lambda result: "launcher")
+        result = types.SimpleNamespace(kernel=static)
+        self.assertEqual(make_launcher(result), "launcher")
+        self.assertEqual(make_launcher(result), "launcher")
+        self.assertEqual(seen[-1], (static, False))
+        self.assertEqual(len(seen), 4)
+
+    def test_on_capture_failure_propagates(self) -> None:
+        def fail(compiled):
+            raise OSError("capture disk is full")
+
+        session = CaptureSession(on_capture=fail)
+        compile_kernel = _compile_wrapper(session, _FakeKernel)
+        with self.assertRaisesRegex(OSError, "disk is full"):
+            compile_kernel()
 
 
 class AppendRunManifestTest(unittest.TestCase):

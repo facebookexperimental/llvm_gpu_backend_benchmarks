@@ -1019,6 +1019,12 @@ def write_case(
     return entry
 
 
+def _notify_capture(session, compiled) -> None:
+    callback = getattr(session, "on_capture", None)
+    if callback is not None:
+        callback(compiled)
+
+
 def _run_wrapper(session, original_run):
     """JITFunction.run wrapper capturing compiles plus launch metadata."""
 
@@ -1057,6 +1063,7 @@ def _run_wrapper(session, original_run):
             )
         except Exception:
             pass
+        _notify_capture(session, compiled)
         return compiled
 
     return run_and_capture
@@ -1071,6 +1078,7 @@ def _compile_wrapper(session, original_compile):
         if id(compiled) not in session._seen:
             session._seen.add(id(compiled))
             session.kernels.append(("triton.compile", compiled))
+            _notify_capture(session, compiled)
         return compiled
 
     return compile_and_capture
@@ -1146,6 +1154,7 @@ def _autotuner_run_wrapper(session, original_run):
                 )
             except Exception:
                 pass
+            _notify_capture(session, kernel)
         return result
 
     return run_and_capture
@@ -1227,6 +1236,7 @@ def _launcher_wrapper(session, original_make_launcher):
         if isinstance(asm, dict) and "llir" in asm and id(kernel) not in session._seen:
             session._seen.add(id(kernel))
             session.kernels.append(("inductor.compile_result", kernel))
+            _notify_capture(session, kernel)
         return launcher
 
     return make_launcher_and_capture
@@ -1239,10 +1249,19 @@ class CaptureSession:
     (cache-hit relaunches return an already-seen object and are skipped).
     ``label`` identifies the launch site; the driver assigns target/case
     names when writing.
+
+    ``on_capture``, when given, is called with the compiled kernel after a
+    hook has recorded the kernel and any launch metadata for that event.
+    Relaunch hooks call it again even for an already-seen kernel, because
+    the latest launch may have changed; compile-only hooks call it only for
+    a new kernel. The callback runs synchronously and its exceptions
+    propagate. That is the point for callers that persist capture as it
+    happens: a write failure must not become a silently missing kernel.
     """
 
-    def __init__(self, config_filter: str | None = None):
+    def __init__(self, config_filter: str | None = None, on_capture=None):
         self.config_filter = config_filter
+        self.on_capture = on_capture
         self.kernels: list[tuple[str, object]] = []
         self._seen: set[int] = set()
         self._patches: list[tuple[object, str, object]] = []
@@ -1402,6 +1421,7 @@ class CaptureSession:
                 continue
             fn, args, kwargs = replay
             self.launches[id(compiled)] = record_launch(fn, args, kwargs, compiled)
+            _notify_capture(self, compiled)
 
     def config_selection_report(self) -> dict:
         return dict(self._config_stats)
