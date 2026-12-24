@@ -18,6 +18,7 @@ try:
         _device_provenance,
         _launcher_wrapper,
         _run_wrapper,
+        _store_launch,
         add_device_identity_arguments,
         amd_codegen_options,
         append_run_manifest,
@@ -40,6 +41,7 @@ except ImportError:
         _device_provenance,
         _launcher_wrapper,
         _run_wrapper,
+        _store_launch,
         add_device_identity_arguments,
         amd_codegen_options,
         append_run_manifest,
@@ -57,16 +59,23 @@ except ImportError:
 
 
 class _FakeTensor:
-    def __init__(self) -> None:
-        self.shape = (4, 8)
+    def __init__(self, shape=(4, 8)) -> None:
+        self.shape = shape
         self.dtype = "float16"
         self.device = "cuda:0"
-        self.data_ptr = 0
-        self.element_size = 2
-        self.numel = 32
+        self.data = [0.0]
 
     def stride(self):
-        return [8, 1]
+        return [self.shape[1], 1]
+
+    def data_ptr(self):
+        return 0
+
+    def element_size(self):
+        return 2
+
+    def numel(self):
+        return self.shape[0] * self.shape[1]
 
     def detach(self):
         return self
@@ -78,7 +87,7 @@ class _FakeTensor:
         return self
 
     def tolist(self):
-        return [0.0]
+        return list(self.data)
 
     def __getitem__(self, _key):
         return self
@@ -544,6 +553,118 @@ class CaptureCallbackTest(unittest.TestCase):
         compile_kernel = _compile_wrapper(session, _FakeKernel)
         with self.assertRaisesRegex(OSError, "disk is full"):
             compile_kernel()
+
+
+class CaptureLaunchRoleTest(unittest.TestCase):
+    @staticmethod
+    def _roles(session, kernel):
+        return {
+            arg["name"]: arg["role"] for arg in session.launches[id(kernel)]["args"]
+        }
+
+    @staticmethod
+    def _runner(session, kernel, out=None):
+        def original_run(fn, *args, **kwargs):
+            if out is not None:
+                out.data = [2.0]
+            return kernel
+
+        return _run_wrapper(session, original_run)
+
+    def test_unhashed_and_deterministic_relaunches_keep_known_roles(self) -> None:
+        session = CaptureSession()
+        kernel = _FakeKernel()
+        args = (_FakeTensor(), _FakeTensor(), _FakeTensor())
+        run = self._runner(session, kernel, out=args[2])
+        expected = {"arg_A": "in", "arg_B": "in", "out_ptr0": "out"}
+
+        run(_FakeJitFn(), *args, grid=(8, 1, 1))
+        self.assertEqual(self._roles(session, kernel), expected)
+
+        # Benching skips hashing, as a graph-captured launch effectively
+        # does. The launch still supplies the latest grid.
+        session._bench_active = True
+        run(_FakeJitFn(), *args, grid=(4, 1, 1))
+        self.assertEqual(session.launches[id(kernel)]["grid"], [4, 1, 1])
+        self.assertEqual(self._roles(session, kernel), expected)
+
+        # The output already holds this launch's result, so hashing alone
+        # would now call it an input.
+        session._bench_active = False
+        run(_FakeJitFn(), *args, grid=(2, 1, 1))
+        self.assertEqual(session.launches[id(kernel)]["grid"], [2, 1, 1])
+        self.assertEqual(self._roles(session, kernel), expected)
+
+    def test_later_hashed_launch_fills_roles_and_replay_keeps_them(self) -> None:
+        session = CaptureSession()
+        kernel = _FakeKernel()
+        args = (_FakeTensor(), _FakeTensor(), _FakeTensor())
+        run = self._runner(session, kernel)
+        session._bench_active = True
+        run(_FakeJitFn(), *args, grid=(8, 1, 1))
+        self.assertEqual(set(self._roles(session, kernel).values()), {"unknown"})
+
+        session._bench_active = False
+        run(_FakeJitFn(), *args, grid=(4, 1, 1))
+        self.assertEqual(set(self._roles(session, kernel).values()), {"in"})
+
+        tuning = types.SimpleNamespace(
+            timings={},
+            recompiled={
+                id(kernel): (_FakeJitFn(), args, {"grid": (1, 1, 1)}),
+            },
+        )
+        session.apply_tuning_replay(tuning)
+        self.assertEqual(session.launches[id(kernel)]["grid"], [1, 1, 1])
+        self.assertEqual(set(self._roles(session, kernel).values()), {"in"})
+
+    def test_roles_do_not_cross_a_shape_change(self) -> None:
+        session = CaptureSession()
+        kernel = _FakeKernel()
+        args = (_FakeTensor(), _FakeTensor(), _FakeTensor())
+        run = self._runner(session, kernel)
+        run(_FakeJitFn(), *args, grid=(8, 1, 1))
+
+        session._bench_active = True
+        run(_FakeJitFn(), _FakeTensor(shape=(8, 8)), args[1], args[2], grid=(4, 1, 1))
+        self.assertEqual(
+            self._roles(session, kernel),
+            {"arg_A": "unknown", "arg_B": "in", "out_ptr0": "in"},
+        )
+
+    def test_recorded_values_follow_the_preserved_role(self) -> None:
+        session = CaptureSession()
+        kernel = _FakeKernel()
+
+        def launch(idx, out):
+            base = {
+                "kind": "tensor",
+                "dtype": "int32",
+                "shape": [2],
+                "stride": [1],
+            }
+            return {
+                "args": [
+                    {**base, "name": "idx", **idx},
+                    {**base, "name": "out", **out},
+                ]
+            }
+
+        _store_launch(
+            session,
+            kernel,
+            launch({"role": "in", "values": [0, 3]}, {"role": "out"}),
+        )
+        _store_launch(
+            session,
+            kernel,
+            launch({"role": "unknown"}, {"role": "unknown", "values": [0, 0]}),
+        )
+        args = {arg["name"]: arg for arg in session.launches[id(kernel)]["args"]}
+        self.assertEqual(args["idx"]["role"], "in")
+        self.assertEqual(args["idx"]["values"], [0, 3])
+        self.assertEqual(args["out"]["role"], "out")
+        self.assertNotIn("values", args["out"])
 
 
 class AppendRunManifestTest(unittest.TestCase):

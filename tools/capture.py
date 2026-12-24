@@ -670,6 +670,51 @@ def _record_one_arg(desc: dict, name, value, pre) -> dict:
     return rec
 
 
+# A changed sample proves the kernel wrote the tensor. An unchanged sample
+# doesn't prove the opposite, because a deterministic relaunch into the same
+# buffer rewrites the values that were already there.
+_ROLE_EVIDENCE = {"unknown": 0, "in": 1, "out": 2, "inout": 3}
+
+
+def _store_launch(session, compiled, launch: dict) -> None:
+    """Store the latest launch without losing tensor-role evidence.
+
+    The new record supplies the grid and arguments. For a tensor with the
+    same name, dtype, shape and stride, whichever record holds the stronger
+    role wins, so an unhashed benching, warmup or graph-captured launch
+    can't turn a known role back into ``unknown``. Recorded integer values
+    follow the same rule, except that an output never carries them.
+    """
+    previous = session.launches.get(id(compiled))
+    if previous:
+        prior_by_name = {arg.get("name"): arg for arg in previous.get("args") or []}
+        for arg in launch.get("args") or []:
+            prior = prior_by_name.get(arg.get("name"))
+            if (
+                prior is None
+                or arg.get("kind") != "tensor"
+                or prior.get("kind") != "tensor"
+                or any(
+                    arg.get(key) != prior.get(key)
+                    for key in ("dtype", "shape", "stride")
+                )
+            ):
+                continue
+            if _ROLE_EVIDENCE.get(prior.get("role"), 0) > _ROLE_EVIDENCE.get(
+                arg.get("role"), 0
+            ):
+                arg["role"] = prior["role"]
+                if "role_source" in prior:
+                    arg["role_source"] = prior["role_source"]
+                else:
+                    arg.pop("role_source", None)
+            if arg.get("role") == "out":
+                arg.pop("values", None)
+            elif "values" not in arg and "values" in prior:
+                arg["values"] = list(prior["values"])
+    session.launches[id(compiled)] = launch
+
+
 # Replay needs the real contents of index-like inputs (offsets, ids, block
 # tables); larger integer tensors are left for the replay to reject.
 _MAX_RECORDED_INT_ELEMS = 1 << 16
@@ -1049,17 +1094,18 @@ def _run_wrapper(session, original_run):
             except Exception:
                 fn_name = "unknown"
             session.kernels.append((fn_name, compiled))
-        # Launch metadata: latest launch per kernel wins (bench launches
-        # share grid/args with the winner; the winner's final run sets
-        # roles outside the timed region).
         try:
-            session.launches[id(compiled)] = record_launch(
-                jit_fn,
-                args,
-                kwargs,
+            _store_launch(
+                session,
                 compiled,
-                pre_hashes=pre_hashes,
-                int_values=int_values,
+                record_launch(
+                    jit_fn,
+                    args,
+                    kwargs,
+                    compiled,
+                    pre_hashes=pre_hashes,
+                    int_values=int_values,
+                ),
             )
         except Exception:
             pass
@@ -1149,8 +1195,16 @@ def _autotuner_run_wrapper(session, original_run):
                 )
                 session.kernels.append((label, kernel))
             try:
-                session.launches[id(kernel)] = record_launch(
-                    jit_fn, bind_args, {"grid": grid}, kernel, pre_hashes=pre_hashes
+                _store_launch(
+                    session,
+                    kernel,
+                    record_launch(
+                        jit_fn,
+                        bind_args,
+                        {"grid": grid},
+                        kernel,
+                        pre_hashes=pre_hashes,
+                    ),
                 )
             except Exception:
                 pass
@@ -1420,7 +1474,7 @@ class CaptureSession:
             if replay is None:
                 continue
             fn, args, kwargs = replay
-            self.launches[id(compiled)] = record_launch(fn, args, kwargs, compiled)
+            _store_launch(self, compiled, record_launch(fn, args, kwargs, compiled))
             _notify_capture(self, compiled)
 
     def config_selection_report(self) -> dict:
