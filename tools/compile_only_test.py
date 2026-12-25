@@ -47,7 +47,30 @@ class CompileOnlyTest(unittest.TestCase):
         self.assertEqual(record["backend"], "hip")
         self.assertEqual(record["part"], PROFILE.part)
         self.assertEqual(record["partition"], PROFILE.partition)
-        provenance = compile_only_provenance(record, triton_version="3.10.0")
+        # The attestation above is refused as a case input; only the public
+        # record, which has no free text, can become provenance.
+        with self.assertRaisesRegex(ValueError, "public_record"):
+            compile_only_provenance(record, triton_version="3.10.0")
+        public = PROFILE.public_record()
+        self.assertEqual(
+            set(public),
+            {
+                "kind",
+                "backend",
+                "arch",
+                "warp_size",
+                "num_cus",
+                "lds_bytes",
+                "launched",
+                "timed",
+            },
+        )
+        provenance = compile_only_provenance(public, triton_version="3.10.0")
+        self.assertEqual(provenance["part"], "gfx1250")
+        for value in provenance.values():
+            if isinstance(value, str):
+                self.assertNotIn("test part", value)
+                self.assertNotIn("compile_only_test", value)
         self.assertEqual(provenance["compute_units"], PROFILE.num_cus)
         self.assertEqual(provenance["shared_bytes_per_block"], PROFILE.lds_bytes)
         self.assertEqual(provenance["numbers_source"], "declared_profile")

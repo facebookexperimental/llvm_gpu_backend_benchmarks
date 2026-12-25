@@ -22,7 +22,7 @@ The provenance object has exactly these keys::
     kind                   "device" | "compile_only"
     backend                "hip" | "cuda", as the arch implies
     arch                   the case arch
-    part, partition        declared by the caller, never guessed
+    part, partition        a public label; fixed from the arch compile-only
     compute_units          positive int
     compute_unit_kind      "CU" | "SM"
     warp_size              positive int, checked for known arches
@@ -31,15 +31,22 @@ The provenance object has exactly these keys::
     reported_arch_id       full gcnArchName or CUDA capability, likewise
     numbers_source         "triton_driver" | "declared_profile"
     identity_source        "declared"
-    detail                 free-text attribution for the profile or run
+    detail                 how the numbers were obtained, in fixed wording
     triton_version         non-empty string
     launched, timed        bool, or null when a device run can't honestly say
 
 ``part`` and ``partition`` aren't nullable and have no defaults anywhere.
 Torch reports a generic name on some hosts and the Triton driver supplies
-numbers, not a marketing part, so only the caller can name what it ran or
-compiled for. Generation commit isn't here either: ``automation_hashes``
-and ``generation_base`` already own it, and a manual export may not have one.
+numbers, not a marketing part, so a live caller declares the public label
+for what it ran on. Compile-only declares nothing: the profile's own part,
+partition and provenance are an attestation that may identify hardware much
+more precisely than a reader needs, so the builder never sees them and
+derives ``part``, ``partition`` and ``detail`` from the architecture alone.
+As a backstop for hand-written and live records alike, validation rejects
+identity-shaped strings -- PCI or firmware identifiers, partition
+codenames, chiplet counts and host names -- wherever they appear in
+provenance. Generation commit isn't here either: ``automation_hashes`` and
+``generation_base`` already own it, and a manual export may not have one.
 
 Indirect buffers (grouped GEMM and kin) keep the pointer table in its
 original argument slot and declare what it points at separately. No record
@@ -166,6 +173,40 @@ _ARCH_RE = re.compile(r"^(gfx\d+|sm\d+)$")
 _CAPABILITY_RE = re.compile(r"^(\d+)\.(\d+)$")
 _AMD_TRIPLE_RE = re.compile(r'target triple = "amdgpu(\d+)\.(\d+)-amd-amdhsa"')
 
+# What an attestation says and a published case must not. These match shapes,
+# not particular hardware: a PCI id or a firmware string is out of place in a
+# benchmark case whatever part it names, because reproducing the compilation
+# needs the architecture and the numeric target and nothing about which
+# machine supplied them. Reported arch ids and Triton versions aren't
+# scanned, since neither is free text and both have their own checks.
+_IDENTITY_PATTERNS = (
+    (
+        "a PCI identity",
+        re.compile(r"(?i)\bPCI\b|\bsubsystem\b|\b[0-9a-f]{4}:[0-9a-f]{4}\b"),
+    ),
+    (
+        "a firmware version",
+        re.compile(r"(?i)\bVBIOS\b|\b\d{3}-[A-Za-z]\d{4,}(?:-[\w]+)?\b"),
+    ),
+    ("a partition codename", re.compile(r"(?i)\b(?:SPX|DPX|TPX|CPX|NPS\d+)\b")),
+    (
+        "a chiplet count",
+        re.compile(r"(?i)\b\d+\s*XCCs?\b|\bXCCs?\s*(?:count|=|:)"),
+    ),
+    (
+        "a host name",
+        re.compile(r"(?i)\b[a-z0-9-]+\.[a-z0-9-]+\.[a-z]{2,}\b|\bdevgpu\d+\b"),
+    ),
+    (
+        "a serial or board identity",
+        re.compile(
+            r"(?i)\bserial(?:_number)?\b|\bfru_id\b|\bproduct_number\b"
+            r"|\bboard_info\b"
+        ),
+    ),
+)
+_IDENTITY_FIELDS = ("part", "partition", "detail", "reported_name")
+
 
 def _is_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
@@ -287,6 +328,23 @@ def _arch_problems(provenance: Mapping, arch: str) -> list[str]:
     return problems
 
 
+def _identity_problems(provenance: Mapping) -> list[str]:
+    """Identity-shaped strings in a case's provenance, whatever built it."""
+    problems = []
+    for field in _IDENTITY_FIELDS:
+        value = provenance.get(field)
+        if not isinstance(value, str):
+            continue
+        for what, pattern in _IDENTITY_PATTERNS:
+            if pattern.search(value):
+                problems.append(
+                    f"provenance.{field} carries {what}; a published case "
+                    "records the architecture and the numeric target, and "
+                    "the attestation behind them stays with the caller"
+                )
+    return problems
+
+
 def provenance_problems(provenance: object, arch: str) -> list[str]:
     """Every way ``provenance`` fails the version 2 contract for ``arch``."""
     if not isinstance(provenance, dict):
@@ -315,6 +373,7 @@ def provenance_problems(provenance: object, arch: str) -> list[str]:
         if not _is_int(provenance.get(field)) or provenance[field] <= 0:
             problems.append(f"provenance.{field} must be a positive int")
 
+    problems.extend(_identity_problems(provenance))
     problems.extend(_arch_problems(provenance, arch))
     problems.extend(_kind_problems(provenance))
     if provenance.get("kind") == "device":
@@ -743,23 +802,31 @@ def _checked(provenance: dict, arch: str) -> dict:
 
 
 def compile_only_provenance(profile_record: Mapping, *, triton_version: str) -> dict:
-    """Version 2 provenance from ``DeviceProfile.record()``.
+    """Version 2 provenance from ``DeviceProfile.public_record()``.
 
-    The profile stays the only source of numbers and identity; this builder
-    only renames its fields into the shared schema and adds the Triton
-    version the caller compiled with, which a profile can't know.
+    The profile stays the only source of numbers, while its identity never
+    arrives here: a record still carrying a part, partition or provenance
+    string is the internal attestation, and this builder refuses it instead
+    of picking fields out of it. The labels a case does carry are fixed
+    wording derived from the architecture -- the arch itself as the part,
+    and ``logical device`` because that's what the numeric target describes
+    -- so no caller-supplied text reaches a compile-only case at all.
     """
+    internal = sorted({"part", "partition", "provenance"} & set(profile_record))
+    if internal:
+        raise ValueError(
+            f"a case can't be built from a profile attestation carrying "
+            f"{internal}; pass DeviceProfile.public_record(), which holds "
+            "only the architecture and the numeric target"
+        )
     missing = sorted(
         {
             "kind",
             "backend",
             "arch",
-            "part",
-            "partition",
             "warp_size",
             "num_cus",
             "lds_bytes",
-            "provenance",
             "launched",
             "timed",
         }
@@ -777,8 +844,8 @@ def compile_only_provenance(profile_record: Mapping, *, triton_version: str) -> 
             "kind": "compile_only",
             "backend": profile_record["backend"],
             "arch": arch,
-            "part": profile_record["part"],
-            "partition": profile_record["partition"],
+            "part": arch,
+            "partition": "logical device",
             "compute_units": profile_record["num_cus"],
             "compute_unit_kind": "CU" if arch.startswith("gfx") else "SM",
             "warp_size": profile_record["warp_size"],
@@ -787,7 +854,11 @@ def compile_only_provenance(profile_record: Mapping, *, triton_version: str) -> 
             "reported_arch_id": None,
             "numbers_source": "declared_profile",
             "identity_source": "declared",
-            "detail": profile_record["provenance"],
+            "detail": (
+                f"compile-only export for a declared {arch} profile; the "
+                "numeric target is recorded here and no device was launched "
+                "or timed"
+            ),
             "triton_version": triton_version,
             "launched": profile_record["launched"],
             "timed": profile_record["timed"],

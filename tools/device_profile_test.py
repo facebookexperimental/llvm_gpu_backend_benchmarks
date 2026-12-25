@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import unittest
@@ -39,6 +40,16 @@ class DeviceProfileTest(unittest.TestCase):
         self.assertEqual(
             (profile.record()["launched"], profile.record()["timed"]), (False, False)
         )
+        # The hash covers the file as written, so it changes with any edit
+        # to the attestation, including one that only rewords it.
+        self.assertEqual(
+            profile.sha256, hashlib.sha256(json.dumps(PROFILE).encode()).hexdigest()
+        )
+        public = profile.public_record()
+        self.assertNotIn("part", public)
+        self.assertNotIn("partition", public)
+        self.assertNotIn("provenance", public)
+        self.assertEqual(public["num_cus"], PROFILE["num_cus"])
 
     def test_no_field_has_a_default(self) -> None:
         for field in PROFILE:

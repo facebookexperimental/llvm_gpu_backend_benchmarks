@@ -227,6 +227,16 @@ class DeviceProvenanceTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             _provenance(driver_properties={"multiprocessor_count": 100})
 
+    def test_a_live_caller_cant_declare_a_hardware_identity(self) -> None:
+        # The attestation belongs with the caller. A live case gets a public
+        # label, and the schema refuses the precise kind by shape.
+        for overrides in (
+            {"part": "AMD gfx1250 (PCI 1234:abcd)"},
+            {"partition": "DPX/NPS2"},
+        ):
+            with self.subTest(overrides=overrides), self.assertRaises(RuntimeError):
+                _provenance(**overrides)
+
     def test_live_identity_has_no_default(self) -> None:
         parser = argparse.ArgumentParser()
         add_device_identity_arguments(parser)
@@ -703,6 +713,65 @@ class AppendRunManifestTest(unittest.TestCase):
             # artifacts copied from compile.json entries do not carry it.
             self.assertEqual(updated[GENERATED_TOKEN], GENERATED_JSON_VALUE)
             self.assertTrue(all(GENERATED_TOKEN not in a for a in updated["artifacts"]))
+
+    def test_profile_hashes_follow_the_recipes_this_run_replaced(self) -> None:
+        digest, other = "a" * 64, "b" * 64
+        with tempfile.TemporaryDirectory() as out_root:
+            append_run_manifest(
+                out_root,
+                "gfx1250",
+                "tlx_ops",
+                [
+                    {"target": "good", "case": "case"},
+                    {"target": "bad", "case": "case"},
+                ],
+                [{"target": "bad", "case": "*", "error": "boom"}],
+                compile_only_profile_sha256=digest,
+            )
+            path = Path(out_root, "gfx1250", "manifest.json")
+            manifest = json.loads(path.read_text())
+            # Only what compiled under the profile carries its hash.
+            self.assertEqual(
+                manifest["compile_only_profile_hashes"], {"tlx_ops": {"good": digest}}
+            )
+            # A filtered re-export of one recipe leaves the other recipe's
+            # hash alone, and a live one drops the claim it replaced.
+            append_run_manifest(
+                out_root,
+                "gfx1250",
+                "tlx_ops",
+                [{"target": "bad", "case": "case"}],
+                [],
+                targets={"bad"},
+                compile_only_profile_sha256=other,
+            )
+            manifest = json.loads(path.read_text())
+            self.assertEqual(
+                manifest["compile_only_profile_hashes"],
+                {"tlx_ops": {"bad": other, "good": digest}},
+            )
+            append_run_manifest(
+                out_root,
+                "gfx1250",
+                "tlx_ops",
+                [{"target": "good", "case": "case"}],
+                [],
+                targets={"good"},
+            )
+            manifest = json.loads(path.read_text())
+            self.assertEqual(
+                manifest["compile_only_profile_hashes"], {"tlx_ops": {"bad": other}}
+            )
+            with self.assertRaises(ValueError):
+                append_run_manifest(
+                    out_root,
+                    "gfx1250",
+                    "tlx_ops",
+                    [{"target": "good", "case": "case"}],
+                    [],
+                    targets={"good"},
+                    compile_only_profile_sha256="not a hash",
+                )
 
 
 class _Matrix:

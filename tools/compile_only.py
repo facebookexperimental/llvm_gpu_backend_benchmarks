@@ -214,7 +214,7 @@ def profile_provenance(profile: DeviceProfile) -> dict:
     import triton
 
     return compile_only_provenance(
-        profile.record(), triton_version=str(triton.__version__)
+        profile.public_record(), triton_version=str(triton.__version__)
     )
 
 

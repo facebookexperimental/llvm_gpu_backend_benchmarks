@@ -283,6 +283,39 @@ def _manifest_coverage(
     return problems
 
 
+def _profile_hash_problems(manifest: dict, artifacts: list) -> list[str]:
+    """Per-recipe compile-only profile hashes have to name recipes that exist."""
+    hashes = manifest.get("compile_only_profile_hashes")
+    if hashes is None:
+        return []
+    if not isinstance(hashes, dict):
+        return ["compile_only_profile_hashes must be an object by source"]
+    recipes = {
+        (a.get("source"), a.get("target")) for a in artifacts if isinstance(a, dict)
+    }
+    problems = []
+    for source, targets in hashes.items():
+        if not isinstance(targets, dict) or not targets:
+            problems.append(
+                f"compile_only_profile_hashes.{source} must name at least one recipe"
+            )
+            continue
+        for target, digest in targets.items():
+            if (
+                not isinstance(digest, str)
+                or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+            ):
+                problems.append(
+                    f"compile_only_profile_hashes {source}/{target} isn't a SHA-256"
+                )
+            if (source, target) not in recipes:
+                problems.append(
+                    f"compile_only_profile_hashes names {source}/{target}, "
+                    "which the manifest doesn't carry"
+                )
+    return problems
+
+
 def _manifest_problems(
     out_root: str, arch: str, cases: dict, source: str, target: str
 ) -> list[str]:
@@ -299,6 +332,7 @@ def _manifest_problems(
     if not isinstance(artifacts, list) or not artifacts:
         return problems + ["manifest must contain exported artifacts"]
     problems.extend(_manifest_coverage(artifacts, cases, arch, source, target))
+    problems.extend(_profile_hash_problems(manifest, artifacts))
     for failure in manifest.get("failures", []):
         if failure.get("status") not in ("provisional", "skipped"):
             problems.append(f"ready target failed: {failure.get('target')}")

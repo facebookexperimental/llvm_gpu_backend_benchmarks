@@ -209,12 +209,9 @@ class CaseSchemaTest(unittest.TestCase):
             "kind": "compile_only",
             "backend": "hip",
             "arch": "gfx1250",
-            "part": "test part (not a real part)",
-            "partition": "test partition (not a real partition)",
             "warp_size": 32,
             "num_cus": 96,
             "lds_bytes": 320 * 1024,
-            "provenance": "case_schema_test profile",
             "launched": False,
             "timed": False,
         }
@@ -223,7 +220,16 @@ class CaseSchemaTest(unittest.TestCase):
         self.assertEqual(provenance["compute_unit_kind"], "CU")
         self.assertEqual(provenance["shared_bytes_per_block"], 320 * 1024)
         self.assertEqual(provenance["numbers_source"], "declared_profile")
-        self.assertEqual(provenance["detail"], "case_schema_test profile")
+        # The labels come from the architecture, in fixed wording. There's
+        # no input they could have been copied from.
+        self.assertEqual(provenance["part"], "gfx1250")
+        self.assertEqual(provenance["partition"], "logical device")
+        self.assertEqual(
+            provenance["detail"],
+            "compile-only export for a declared gfx1250 profile; the "
+            "numeric target is recorded here and no device was launched "
+            "or timed",
+        )
         self.assertEqual(provenance["triton_version"], "3.10.0")
         case = _case(arch="gfx1250", target_arch="gfx1250", provenance=provenance)
         self.assertEqual(case_schema_problems(case), [])
@@ -240,9 +246,58 @@ class CaseSchemaTest(unittest.TestCase):
             compile_only_provenance({**record, "warp_size": 64}, triton_version="3")
         with self.assertRaises(ValueError):
             compile_only_provenance(
-                {k: v for k, v in record.items() if k != "part"},
+                {k: v for k, v in record.items() if k != "num_cus"},
                 triton_version="3",
             )
+        # The internal attestation isn't a case input, even a harmless one:
+        # accepting it and picking fields out is how a precise hardware
+        # identity would eventually ride along.
+        for internal in ("part", "partition", "provenance"):
+            with (
+                self.subTest(internal=internal),
+                self.assertRaisesRegex(ValueError, "public_record"),
+            ):
+                compile_only_provenance(
+                    {**record, internal: "test input"}, triton_version="3"
+                )
+
+    def test_identity_shaped_strings_never_pass_as_provenance(self) -> None:
+        # Synthetic shapes, not any real machine: the guard matches what an
+        # attestation looks like, so it doesn't need to know a part to
+        # refuse one. Live and compile-only records go through the same
+        # check, and so does a case somebody edited by hand.
+        identities = (
+            "AMD gfx1250 (PCI 1234:abcd, subsystem 1234:abce)",
+            "firmware 000-X1234567-000",
+            "VBIOS 000-X1234567-000",
+            "DPX/NPS2",
+            "spread over 3 XCCs",
+            "measured on node7.lab.example",
+            "serial 12345",
+        )
+        for field in ("part", "partition", "detail", "reported_name"):
+            for identity in identities:
+                with self.subTest(field=field, identity=identity):
+                    provenance = {**DEVICE, field: identity}
+                    problems = provenance_problems(provenance, "gfx942")
+                    self.assertTrue(
+                        any("published case" in p for p in problems), problems
+                    )
+                    self.assertTrue(case_schema_problems(_case(provenance=provenance)))
+        # A released marketing name and the fixed labels aren't identities.
+        self.assertEqual(
+            provenance_problems(
+                {
+                    **DEVICE,
+                    "part": "AMD Instinct MI300X",
+                    "partition": "full",
+                    "detail": "logical device 0: numbers from the driver",
+                    "reported_name": "AMD Instinct MI300X",
+                },
+                "gfx942",
+            ),
+            [],
+        )
 
     def test_declared_indirect_buffers_pass(self) -> None:
         launch = _indirect_launch()

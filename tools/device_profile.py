@@ -5,10 +5,17 @@
 Standard library only, so the CPU planner can validate a profile without
 importing torch or Triton and the exporters can share exactly the same
 parser. There is deliberately no registry of parts and no default for any
-field in the JSON form. Nothing attested in this tree names an MI450 part,
-its partition, its CU count or its LDS capacity, so compile-only work can
-only proceed when the caller supplies those numbers and says where they
-came from.
+field in the JSON form: a CU count follows the card's partition, so a table
+keyed by arch would quietly compile for a machine nobody measured.
+Compile-only work can only proceed when the caller supplies those numbers
+and says where they came from.
+
+The attestation and the published case are different records, on purpose.
+`part`, `partition` and `provenance` say how the caller knows the numbers,
+and that detail can name hardware far more precisely than a benchmark reader
+needs. Only :meth:`DeviceProfile.public_record` may reach a case: it carries
+the architecture and the numeric target, with no free text at all, so there
+is no field for an internal identity to ride along in.
 
 The JSON form has exactly these keys::
 
@@ -27,6 +34,7 @@ The JSON form has exactly these keys::
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 from pathlib import Path
 
@@ -63,6 +71,10 @@ class DeviceProfile:
     part: str
     partition: str
     backend: str = "hip"
+    # SHA-256 of the JSON file this profile was loaded from, when it came
+    # from one. The hash lets a manifest say exactly which attestation a
+    # recipe compiled under without reproducing what the attestation says.
+    sha256: str | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -80,7 +92,13 @@ class DeviceProfile:
             raise ValueError(f"implausible device profile: {self!r}")
 
     def record(self) -> dict:
-        """Manifest-ready provenance. Compile-only is stated, never implied."""
+        """The full attestation, for internal receipts and logs.
+
+        This is not a case record. It repeats the part, partition and
+        provenance the caller supplied, so handing it to a case builder
+        would publish whatever identity those strings carry;
+        ``compile_only_provenance`` refuses it by name.
+        """
         return {
             "kind": "compile_only",
             "backend": self.backend,
@@ -91,6 +109,25 @@ class DeviceProfile:
             "num_cus": self.num_cus,
             "lds_bytes": self.lds_bytes,
             "provenance": self.provenance,
+            "launched": False,
+            "timed": False,
+        }
+
+    def public_record(self) -> dict:
+        """What a published case may know: the arch and the numeric target.
+
+        No part, partition or provenance field exists here, rather than
+        those fields holding redacted text. A caller can't fill in what
+        isn't there, and the case schema derives its fixed labels from the
+        architecture alone.
+        """
+        return {
+            "kind": "compile_only",
+            "backend": self.backend,
+            "arch": self.arch,
+            "warp_size": self.warp_size,
+            "num_cus": self.num_cus,
+            "lds_bytes": self.lds_bytes,
             "launched": False,
             "timed": False,
         }
@@ -107,7 +144,8 @@ def load_device_profile(path: str, *, arch: str | None = None) -> DeviceProfile:
     to export or plan.
     """
     try:
-        raw = json.loads(Path(path).read_text())
+        contents = Path(path).read_bytes()
+        raw = json.loads(contents)
     except (OSError, ValueError) as error:
         raise ValueError(
             f"cannot read compile-only profile {path!r}: {error}"
@@ -134,7 +172,7 @@ def load_device_profile(path: str, *, arch: str | None = None) -> DeviceProfile:
     for field in _INT_FIELDS:
         if not isinstance(raw[field], int) or isinstance(raw[field], bool):
             raise ValueError(f"compile-only profile {path!r}: {field} must be an int")
-    profile = DeviceProfile(**raw)
+    profile = DeviceProfile(**raw, sha256=hashlib.sha256(contents).hexdigest())
     if arch is not None and profile.arch != arch:
         raise ValueError(
             f"compile-only profile {path!r} describes {profile.arch!r}, "

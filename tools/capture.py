@@ -167,11 +167,14 @@ def add_device_identity_arguments(parser) -> None:
     """
     parser.add_argument(
         "--device-part",
-        help="declared GPU part for a live export (the driver doesn't know it)",
+        help="public label for the GPU a live export runs on, recorded on "
+        "every case (the driver doesn't know it, and hardware identifiers "
+        "don't belong in a case)",
     )
     parser.add_argument(
         "--device-partition",
-        help="declared GPU partition for a live export ('full' when unpartitioned)",
+        help="public partition label for a live export ('full' when "
+        "unpartitioned, 'logical device' when the numbers describe one)",
     )
 
 
@@ -1011,7 +1014,7 @@ def write_case(
 
     ``provenance`` has no default and this function won't invent one: a live
     exporter passes :func:`device_provenance`, a compile-only one passes
-    ``compile_only_provenance(profile.record(), ...)``. The whole record is
+    ``compile_only_provenance(profile.public_record(), ...)``. The whole record is
     checked against ``case_schema`` before anything reaches disk, so an
     export that the validator would reject fails at the case that caused it
     rather than at the end of a long run.
@@ -1573,6 +1576,46 @@ def _update_generation_hashes(
         manifest.pop("automation_hashes", None)
 
 
+def _update_profile_hashes(
+    manifest: dict,
+    source: str,
+    targets: set[str] | None,
+    entries: list[dict],
+    failures: list[dict],
+    profile_sha256: str | None,
+) -> None:
+    """Per-recipe compile-only profile hash, beside the generation hashes.
+
+    A recipe this run replaced loses its old hash first, the way it loses
+    its generation hash, so a live re-export can't leave a profile claim
+    behind and a failed recipe can't gain one it didn't compile under. The
+    hash names the attestation exactly while saying nothing about what it
+    contains, which is the whole point of recording it instead.
+    """
+    hashes = manifest.get("compile_only_profile_hashes")
+    if not isinstance(hashes, dict):
+        hashes = {}
+    previous = hashes.pop(source, None)
+    source_hashes = {}
+    if targets is not None and isinstance(previous, dict):
+        source_hashes = {
+            key: value for key, value in previous.items() if key not in targets
+        }
+    if profile_sha256 is not None:
+        if re.fullmatch(r"[0-9a-f]{64}", profile_sha256) is None:
+            raise ValueError("expected a compile-only profile SHA-256")
+        failed = {f["target"] for f in failures if f.get("status") != "skipped"}
+        source_hashes.update(
+            (e["target"], profile_sha256) for e in entries if e["target"] not in failed
+        )
+    if source_hashes:
+        hashes[source] = source_hashes
+    if hashes:
+        manifest["compile_only_profile_hashes"] = hashes
+    else:
+        manifest.pop("compile_only_profile_hashes", None)
+
+
 def _remove_replaced_cases(
     out_root: str, arch: str, source: str, replaced: list[dict], retained: list[dict]
 ) -> None:
@@ -1605,6 +1648,7 @@ def append_run_manifest(
     targets: set[str] | None = None,
     generation_commit: str | None = None,
     tuning_records: dict | None = None,
+    compile_only_profile_sha256: str | None = None,
 ) -> str:
     """Replace one source or a selected set of recipes, preserving other hashes."""
     path = os.path.join(out_root, arch, "manifest.json")
@@ -1640,6 +1684,9 @@ def append_run_manifest(
         )
     _update_generation_hashes(
         manifest, source, targets, entries, failures, generation_commit
+    )
+    _update_profile_hashes(
+        manifest, source, targets, entries, failures, compile_only_profile_sha256
     )
     if tuning_records is not None:
         tuning = manifest.setdefault("autotune", {})
