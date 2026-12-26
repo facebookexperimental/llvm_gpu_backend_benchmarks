@@ -86,6 +86,18 @@ def _compile_target(target) -> Iterator[None]:
         target_info.current_target = previous
 
 
+def profile_target(profile: DeviceProfile):
+    """The profile as Triton's own target; CUDA spells its arch as an int."""
+    from triton.backends.compiler import GPUTarget
+
+    arch = profile.arch
+    return GPUTarget(
+        profile.backend,
+        int(arch.removeprefix("sm")) if profile.backend == "cuda" else arch,
+        profile.warp_size,
+    )
+
+
 def compile_jit(jit_fn, profile: DeviceProfile, *args, **kwargs):
     """Compile one `@triton.jit` launch for `profile`. Never launches.
 
@@ -110,9 +122,7 @@ def compile_jit(jit_fn, profile: DeviceProfile, *args, **kwargs):
     kwargs.setdefault("instrumentation_mode", "")
     kwargs.setdefault("fpsan_homomorphic_casts", False)
 
-    from triton.backends.compiler import GPUTarget
-
-    target = GPUTarget(profile.backend, profile.arch, profile.warp_size)
+    target = profile_target(profile)
     backend = make_backend(target)
     binder = create_function_from_signature(jit_fn.signature, jit_fn.params, backend)
     bound_args, specialization, options = binder(*args, **kwargs)
@@ -141,12 +151,12 @@ def compile_jit(jit_fn, profile: DeviceProfile, *args, **kwargs):
     shared = getattr(compiled.metadata, "shared", None)
     if shared is not None and shared > profile.lds_bytes:
         raise ValueError(
-            f"{compiled.name} needs {shared} bytes of LDS, over the "
+            f"{compiled.name} needs {shared} bytes of shared memory, over the "
             f"{profile.lds_bytes} the {profile.arch} profile allows"
         )
     arch = getattr(compiled.metadata.target, "arch", None)
-    if arch != profile.arch:
-        raise ValueError(f"compiled for {arch!r}, not {profile.arch!r}")
+    if arch != target.arch:
+        raise ValueError(f"compiled for {arch!r}, not {target.arch!r}")
     return compiled
 
 

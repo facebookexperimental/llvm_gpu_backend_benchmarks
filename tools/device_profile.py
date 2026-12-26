@@ -38,6 +38,12 @@ import hashlib
 import json
 from pathlib import Path
 
+# Architectures whose recipes compile through TLX launch plans, which are told
+# their target outright. The rest have only live launchers, so compiling them
+# without a GPU needs something to stand in for the device those launchers ask
+# about. That output is evidence, not a corpus.
+LAUNCH_PLAN_ARCHES = ("gfx1250",)
+
 _PROFILE_KEYS = frozenset(
     {
         "arch",
