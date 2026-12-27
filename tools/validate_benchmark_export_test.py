@@ -111,7 +111,6 @@ _PROVENANCE = {
     "reported_arch_id": "gfx942:xnack-",
     "numbers_source": "triton_driver",
     "identity_source": "declared",
-    "detail": "validate_benchmark_export_test input",
     "triton_version": "3.10.0",
     "launched": None,
     "timed": None,

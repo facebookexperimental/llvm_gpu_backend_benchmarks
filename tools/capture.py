@@ -243,11 +243,6 @@ def _device_provenance(
         "reported_arch_id": reported_arch_id,
         "numbers_source": "triton_driver",
         "identity_source": "declared",
-        "detail": (
-            f"logical device {device}: numbers and target from the Triton "
-            "driver, reported name and arch id from torch, part and "
-            "partition declared by the caller"
-        ),
         "triton_version": triton_version,
         # Capture hooks also see compiles and retained tuning alternatives,
         # so one run-level object can't honestly claim either per case.

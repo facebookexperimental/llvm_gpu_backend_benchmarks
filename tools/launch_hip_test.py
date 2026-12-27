@@ -573,7 +573,6 @@ _TEST_PROVENANCE = {
     "reported_arch_id": "gfx950",
     "numbers_source": "triton_driver",
     "identity_source": "declared",
-    "detail": "launch_hip_test input",
     "triton_version": "3.10.0",
     "launched": None,
     "timed": None,

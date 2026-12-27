@@ -31,7 +31,6 @@ The provenance object has exactly these keys::
     reported_arch_id       full gcnArchName or CUDA capability, likewise
     numbers_source         "triton_driver" | "declared_profile"
     identity_source        "declared"
-    detail                 how the numbers were obtained, in fixed wording
     triton_version         non-empty string
     launched, timed        bool, or null when a device run can't honestly say
 
@@ -41,7 +40,7 @@ numbers, not a marketing part, so a live caller declares the public label
 for what it ran on. Compile-only declares nothing: the profile's own part,
 partition and provenance are an attestation that may identify hardware much
 more precisely than a reader needs, so the builder never sees them and
-derives ``part``, ``partition`` and ``detail`` from the architecture alone.
+derives ``part`` and ``partition`` from the architecture alone.
 As a backstop for hand-written and live records alike, validation rejects
 identity-shaped strings -- PCI or firmware identifiers, partition
 codenames, chiplet counts and host names -- wherever they appear in
@@ -157,7 +156,6 @@ PROVENANCE_KEYS = frozenset(
         "reported_arch_id",
         "numbers_source",
         "identity_source",
-        "detail",
         "triton_version",
         "launched",
         "timed",
@@ -205,7 +203,7 @@ _IDENTITY_PATTERNS = (
         ),
     ),
 )
-_IDENTITY_FIELDS = ("part", "partition", "detail", "reported_name")
+_IDENTITY_FIELDS = ("part", "partition", "reported_name")
 
 
 def _is_int(value: object) -> TypeGuard[int]:
@@ -350,14 +348,18 @@ def provenance_problems(provenance: object, arch: str) -> list[str]:
     if not isinstance(provenance, dict):
         return ["schema version 2 requires a provenance object"]
     problems = []
-    if set(provenance) != PROVENANCE_KEYS:
+    # `detail` is retired (Dec 2026): device-provenance annotation only, no
+    # codegen content. Writers no longer emit it, but scopes that have not
+    # regenerated yet may still carry it, so it is neither required nor an
+    # error here -- just ignored.
+    if set(provenance) - {"detail"} != PROVENANCE_KEYS:
         missing = sorted(PROVENANCE_KEYS - set(provenance))
-        extra = sorted(set(provenance) - PROVENANCE_KEYS)
+        extra = sorted(set(provenance) - PROVENANCE_KEYS - {"detail"})
         if missing:
             problems.append(f"provenance is missing {missing}")
         if extra:
             problems.append(f"provenance carries unknown keys {extra}")
-    for field in ("arch", "part", "partition", "detail", "triton_version"):
+    for field in ("arch", "part", "partition", "triton_version"):
         if not _nonempty(provenance.get(field)):
             problems.append(f"provenance.{field} must be a non-empty string")
     if _nonempty(provenance.get("arch")) and provenance["arch"] != arch:
@@ -854,11 +856,6 @@ def compile_only_provenance(profile_record: Mapping, *, triton_version: str) -> 
             "reported_arch_id": None,
             "numbers_source": "declared_profile",
             "identity_source": "declared",
-            "detail": (
-                f"compile-only export for a declared {arch} profile; the "
-                "numeric target is recorded here and no device was launched "
-                "or timed"
-            ),
             "triton_version": triton_version,
             "launched": profile_record["launched"],
             "timed": profile_record["timed"],

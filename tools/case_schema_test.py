@@ -44,7 +44,6 @@ DEVICE = {
     "reported_arch_id": "gfx942:sramecc+:xnack-",
     "numbers_source": "triton_driver",
     "identity_source": "declared",
-    "detail": "case_schema_test input",
     "triton_version": "3.10.0",
     "launched": None,
     "timed": None,
@@ -185,7 +184,7 @@ class CaseSchemaTest(unittest.TestCase):
             "launched isn't a bool": {**DEVICE, "launched": "yes"},
         }
         missing = dict(DEVICE)
-        del missing["detail"]
+        del missing["partition"]
         mutations["missing key"] = missing
         for name, provenance in mutations.items():
             with self.subTest(name=name):
@@ -224,12 +223,7 @@ class CaseSchemaTest(unittest.TestCase):
         # no input they could have been copied from.
         self.assertEqual(provenance["part"], "gfx1250")
         self.assertEqual(provenance["partition"], "logical device")
-        self.assertEqual(
-            provenance["detail"],
-            "compile-only export for a declared gfx1250 profile; the "
-            "numeric target is recorded here and no device was launched "
-            "or timed",
-        )
+        self.assertNotIn("detail", provenance)
         self.assertEqual(provenance["triton_version"], "3.10.0")
         case = _case(arch="gfx1250", target_arch="gfx1250", provenance=provenance)
         self.assertEqual(case_schema_problems(case), [])
@@ -275,7 +269,7 @@ class CaseSchemaTest(unittest.TestCase):
             "measured on node7.lab.example",
             "serial 12345",
         )
-        for field in ("part", "partition", "detail", "reported_name"):
+        for field in ("part", "partition", "reported_name"):
             for identity in identities:
                 with self.subTest(field=field, identity=identity):
                     provenance = {**DEVICE, field: identity}
@@ -291,11 +285,23 @@ class CaseSchemaTest(unittest.TestCase):
                     **DEVICE,
                     "part": "AMD Instinct MI300X",
                     "partition": "full",
-                    "detail": "logical device 0: numbers from the driver",
                     "reported_name": "AMD Instinct MI300X",
                 },
                 "gfx942",
             ),
+            [],
+        )
+
+    def test_retired_detail_is_neither_required_nor_forbidden(self) -> None:
+        # `detail` left the schema (Dec 2026); scopes that have not
+        # regenerated yet may still carry it. It must not fail a case.
+        self.assertEqual(provenance_problems(DEVICE, "gfx942"), [])
+        self.assertEqual(
+            provenance_problems({**DEVICE, "detail": "legacy"}, "gfx942"),
+            [],
+        )
+        self.assertEqual(
+            case_schema_problems(_case(provenance={**DEVICE, "detail": "x"})),
             [],
         )
 
