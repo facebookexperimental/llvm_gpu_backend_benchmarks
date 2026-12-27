@@ -23,16 +23,11 @@ The provenance object has exactly these keys::
     backend                "hip" | "cuda", as the arch implies
     arch                   the case arch
     part, partition        a public label; fixed from the arch compile-only
-    compute_units          positive int
-    compute_unit_kind      "CU" | "SM"
     warp_size              positive int, checked for known arches
     shared_bytes_per_block positive int: LDS/shared capacity per workgroup
-    reported_name          what the device called itself, null iff compile_only
-    reported_arch_id       full gcnArchName or CUDA capability, likewise
-    numbers_source         "triton_driver" | "declared_profile"
-    identity_source        "declared"
+    reported_arch_id       full gcnArchName or CUDA capability,
+                           null iff compile_only
     triton_version         non-empty string
-    launched, timed        bool, or null when a device run can't honestly say
 
 ``part`` and ``partition`` aren't nullable and have no defaults anywhere.
 Torch reports a generic name on some hosts and the Triton driver supplies
@@ -148,15 +143,25 @@ PROVENANCE_KEYS = frozenset(
         "arch",
         "part",
         "partition",
-        "compute_units",
-        "compute_unit_kind",
         "warp_size",
         "shared_bytes_per_block",
-        "reported_name",
         "reported_arch_id",
+        "triton_version",
+    }
+)
+
+# Retired provenance fields (Dec 2026): device-count and driver-identity
+# annotations with no codegen content. Writers no longer emit them, but
+# scopes that have not regenerated yet may still carry them, so each is
+# neither required nor an error here -- just ignored, like `detail`.
+_RETIRED_PROVENANCE_KEYS = frozenset(
+    {
+        "detail",
+        "compute_units",
+        "compute_unit_kind",
+        "reported_name",
         "numbers_source",
         "identity_source",
-        "triton_version",
         "launched",
         "timed",
     }
@@ -203,7 +208,7 @@ _IDENTITY_PATTERNS = (
         ),
     ),
 )
-_IDENTITY_FIELDS = ("part", "partition", "reported_name")
+_IDENTITY_FIELDS = ("part", "partition")
 
 
 def _is_int(value: object) -> TypeGuard[int]:
@@ -260,34 +265,18 @@ def _reported_arch_problems(provenance: Mapping, arch: str) -> list[str]:
 
 def _compile_only_problems(provenance: Mapping) -> list[str]:
     problems = []
-    if provenance.get("numbers_source") != "declared_profile":
+    if provenance.get("reported_arch_id") is not None:
         problems.append(
-            "compile_only provenance must take its numbers from a declared_profile"
+            "compile_only provenance.reported_arch_id must be null; "
+            "no device reported it"
         )
-    for field in ("reported_name", "reported_arch_id"):
-        if provenance.get(field) is not None:
-            problems.append(
-                f"compile_only provenance.{field} must be null; no device reported it"
-            )
-    for field in ("launched", "timed"):
-        if provenance.get(field) is not False:
-            problems.append(f"compile_only provenance.{field} must be false")
     return problems
 
 
 def _device_problems(provenance: Mapping) -> list[str]:
     problems = []
-    if provenance.get("numbers_source") != "triton_driver":
-        problems.append(
-            "device provenance must take its numbers from the triton_driver"
-        )
-    for field in ("reported_name", "reported_arch_id"):
-        if not _nonempty(provenance.get(field)):
-            problems.append(f"device provenance.{field} must be a non-empty string")
-    for field in ("launched", "timed"):
-        value = provenance.get(field)
-        if value is not None and not isinstance(value, bool):
-            problems.append(f"provenance.{field} must be a bool, or null when unknown")
+    if not _nonempty(provenance.get("reported_arch_id")):
+        problems.append("device provenance.reported_arch_id must be a non-empty string")
     return problems
 
 
@@ -309,12 +298,6 @@ def _arch_problems(provenance: Mapping, arch: str) -> list[str]:
         problems.append(
             f"provenance.backend must be {backend!r} for {arch}, "
             f"got {provenance.get('backend')!r}"
-        )
-    unit = "CU" if backend == "hip" else "SM"
-    if provenance.get("compute_unit_kind") != unit:
-        problems.append(
-            f"provenance.compute_unit_kind must be {unit!r} for {arch}, "
-            f"got {provenance.get('compute_unit_kind')!r}"
         )
     warp = provenance.get("warp_size")
     if _is_int(warp) and warp > 0:
@@ -348,13 +331,12 @@ def provenance_problems(provenance: object, arch: str) -> list[str]:
     if not isinstance(provenance, dict):
         return ["schema version 2 requires a provenance object"]
     problems = []
-    # `detail` is retired (Dec 2026): device-provenance annotation only, no
-    # codegen content. Writers no longer emit it, but scopes that have not
-    # regenerated yet may still carry it, so it is neither required nor an
-    # error here -- just ignored.
-    if set(provenance) - {"detail"} != PROVENANCE_KEYS:
+    # Retired fields (see _RETIRED_PROVENANCE_KEYS) are neither required
+    # nor an error here -- just ignored -- so scopes that have not
+    # regenerated yet still validate.
+    if set(provenance) - _RETIRED_PROVENANCE_KEYS != PROVENANCE_KEYS:
         missing = sorted(PROVENANCE_KEYS - set(provenance))
-        extra = sorted(set(provenance) - PROVENANCE_KEYS - {"detail"})
+        extra = sorted(set(provenance) - PROVENANCE_KEYS - _RETIRED_PROVENANCE_KEYS)
         if missing:
             problems.append(f"provenance is missing {missing}")
         if extra:
@@ -366,12 +348,7 @@ def provenance_problems(provenance: object, arch: str) -> list[str]:
         problems.append(
             f"provenance.arch {provenance['arch']!r} doesn't match the case arch {arch!r}"
         )
-    if provenance.get("identity_source") != "declared":
-        problems.append(
-            "provenance.identity_source must be 'declared'; no driver knows "
-            "the part or the partition"
-        )
-    for field in ("compute_units", "warp_size", "shared_bytes_per_block"):
+    for field in ("warp_size", "shared_bytes_per_block"):
         if not _is_int(provenance.get(field)) or provenance[field] <= 0:
             problems.append(f"provenance.{field} must be a positive int")
 
@@ -829,8 +806,6 @@ def compile_only_provenance(profile_record: Mapping, *, triton_version: str) -> 
             "warp_size",
             "num_cus",
             "lds_bytes",
-            "launched",
-            "timed",
         }
         - set(profile_record)
     )
@@ -848,17 +823,10 @@ def compile_only_provenance(profile_record: Mapping, *, triton_version: str) -> 
             "arch": arch,
             "part": arch,
             "partition": "logical device",
-            "compute_units": profile_record["num_cus"],
-            "compute_unit_kind": "CU" if arch.startswith("gfx") else "SM",
             "warp_size": profile_record["warp_size"],
             "shared_bytes_per_block": profile_record["lds_bytes"],
-            "reported_name": None,
             "reported_arch_id": None,
-            "numbers_source": "declared_profile",
-            "identity_source": "declared",
             "triton_version": triton_version,
-            "launched": profile_record["launched"],
-            "timed": profile_record["timed"],
         },
         arch,
     )

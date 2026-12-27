@@ -42,7 +42,6 @@ class CompileOnlyTest(unittest.TestCase):
             with self.subTest(field=f"missing {field}"):
                 self.assertIs(parameters[field].default, inspect.Parameter.empty)
         record = PROFILE.record()
-        self.assertEqual(record["launched"], False)
         self.assertEqual(record["kind"], "compile_only")
         self.assertEqual(record["backend"], "hip")
         self.assertEqual(record["part"], PROFILE.part)
@@ -54,16 +53,7 @@ class CompileOnlyTest(unittest.TestCase):
         public = PROFILE.public_record()
         self.assertEqual(
             set(public),
-            {
-                "kind",
-                "backend",
-                "arch",
-                "warp_size",
-                "num_cus",
-                "lds_bytes",
-                "launched",
-                "timed",
-            },
+            {"kind", "backend", "arch", "warp_size", "num_cus", "lds_bytes"},
         )
         provenance = compile_only_provenance(public, triton_version="3.10.0")
         self.assertEqual(provenance["part"], "gfx1250")
@@ -71,11 +61,8 @@ class CompileOnlyTest(unittest.TestCase):
             if isinstance(value, str):
                 self.assertNotIn("test part", value)
                 self.assertNotIn("compile_only_test", value)
-        self.assertEqual(provenance["compute_units"], PROFILE.num_cus)
         self.assertEqual(provenance["shared_bytes_per_block"], PROFILE.lds_bytes)
-        self.assertEqual(provenance["numbers_source"], "declared_profile")
-        self.assertIsNone(provenance["reported_name"])
-        self.assertEqual((provenance["launched"], provenance["timed"]), (False, False))
+        self.assertIsNone(provenance["reported_arch_id"])
 
     def test_declared_roles_must_name_real_args(self) -> None:
         self.assertEqual(

@@ -115,8 +115,6 @@ class DeviceProfile:
             "num_cus": self.num_cus,
             "lds_bytes": self.lds_bytes,
             "provenance": self.provenance,
-            "launched": False,
-            "timed": False,
         }
 
     def public_record(self) -> dict:
@@ -134,8 +132,6 @@ class DeviceProfile:
             "warp_size": self.warp_size,
             "num_cus": self.num_cus,
             "lds_bytes": self.lds_bytes,
-            "launched": False,
-            "timed": False,
         }
 
 

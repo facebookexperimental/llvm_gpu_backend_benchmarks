@@ -565,17 +565,10 @@ _TEST_PROVENANCE = {
     "arch": "gfx950",
     "part": "test part (not a real part)",
     "partition": "test partition (not a real partition)",
-    "compute_units": 100,
-    "compute_unit_kind": "CU",
     "warp_size": 64,
     "shared_bytes_per_block": 163840,
-    "reported_name": "test GPU",
     "reported_arch_id": "gfx950",
-    "numbers_source": "triton_driver",
-    "identity_source": "declared",
     "triton_version": "3.10.0",
-    "launched": None,
-    "timed": None,
 }
 
 

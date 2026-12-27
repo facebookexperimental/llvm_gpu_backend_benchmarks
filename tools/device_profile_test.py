@@ -37,9 +37,6 @@ class DeviceProfileTest(unittest.TestCase):
         self.assertEqual(profile.num_cus, PROFILE["num_cus"])
         self.assertEqual(profile.part, PROFILE["part"])
         self.assertEqual(profile.record()["kind"], "compile_only")
-        self.assertEqual(
-            (profile.record()["launched"], profile.record()["timed"]), (False, False)
-        )
         # The hash covers the file as written, so it changes with any edit
         # to the attestation, including one that only rewords it.
         self.assertEqual(

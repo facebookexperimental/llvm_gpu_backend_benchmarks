@@ -103,17 +103,10 @@ _PROVENANCE = {
     "arch": "gfx942",
     "part": "test part (not a real part)",
     "partition": "test partition (not a real partition)",
-    "compute_units": 100,
-    "compute_unit_kind": "CU",
     "warp_size": 64,
     "shared_bytes_per_block": 65536,
-    "reported_name": "test GPU",
     "reported_arch_id": "gfx942:xnack-",
-    "numbers_source": "triton_driver",
-    "identity_source": "declared",
     "triton_version": "3.10.0",
-    "launched": None,
-    "timed": None,
 }
 
 
@@ -208,18 +201,14 @@ class SchemaTest(unittest.TestCase):
             "unknown version": lambda i: i.update(schema_version=3),
             "no provenance": lambda i: i.pop("provenance"),
             "null target": lambda i: i.update(target_arch=None),
-            "bool units": lambda i: i["provenance"].update(compute_units=True),
+            "bool warp": lambda i: i["provenance"].update(warp_size=True),
             "wrong warp": lambda i: i["provenance"].update(warp_size=32),
             "shared over capacity": lambda i: i.update(
                 launch={"block": {"shared": 65537}}
             ),
-            "compile_only launched": lambda i: i["provenance"].update(
+            "compile_only device id": lambda i: i["provenance"].update(
                 kind="compile_only",
-                numbers_source="declared_profile",
-                reported_name=None,
-                reported_arch_id=None,
-                launched=True,
-                timed=False,
+                reported_arch_id="gfx942:xnack-",
             ),
         }
         for name, mutate in mutations.items():

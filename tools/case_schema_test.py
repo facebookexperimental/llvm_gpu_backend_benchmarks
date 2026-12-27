@@ -36,17 +36,10 @@ DEVICE = {
     "arch": "gfx942",
     "part": "test part (not a real part)",
     "partition": "test partition (not a real partition)",
-    "compute_units": 100,
-    "compute_unit_kind": "CU",
     "warp_size": 64,
     "shared_bytes_per_block": 65536,
-    "reported_name": "AMD Radeon Graphics",
     "reported_arch_id": "gfx942:sramecc+:xnack-",
-    "numbers_source": "triton_driver",
-    "identity_source": "declared",
     "triton_version": "3.10.0",
-    "launched": None,
-    "timed": None,
 }
 
 
@@ -124,9 +117,7 @@ class CaseSchemaTest(unittest.TestCase):
             **DEVICE,
             "backend": "cuda",
             "arch": "sm90",
-            "compute_unit_kind": "SM",
             "warp_size": 32,
-            "reported_name": "test GPU",
             "reported_arch_id": "9.0",
         }
         case = _case(arch="sm90", target_arch=90, provenance=provenance)
@@ -167,21 +158,14 @@ class CaseSchemaTest(unittest.TestCase):
     def test_provenance_shape_and_types(self) -> None:
         mutations = {
             "missing provenance": None,
-            "bool compute units": {**DEVICE, "compute_units": True},
+            "bool warp size": {**DEVICE, "warp_size": True},
             "zero shared": {**DEVICE, "shared_bytes_per_block": 0},
             "blank part": {**DEVICE, "part": "  "},
             "null partition": {**DEVICE, "partition": None},
             "extra key": {**DEVICE, "hostname": "h"},
-            "guessed identity": {**DEVICE, "identity_source": "driver"},
             "wrong backend": {**DEVICE, "backend": "cuda"},
-            "wrong unit": {**DEVICE, "compute_unit_kind": "SM"},
             "wrong warp": {**DEVICE, "warp_size": 32},
             "wrong reported arch": {**DEVICE, "reported_arch_id": "gfx9420"},
-            "profile numbers on a device": {
-                **DEVICE,
-                "numbers_source": "declared_profile",
-            },
-            "launched isn't a bool": {**DEVICE, "launched": "yes"},
         }
         missing = dict(DEVICE)
         del missing["partition"]
@@ -211,14 +195,9 @@ class CaseSchemaTest(unittest.TestCase):
             "warp_size": 32,
             "num_cus": 96,
             "lds_bytes": 320 * 1024,
-            "launched": False,
-            "timed": False,
         }
         provenance = compile_only_provenance(record, triton_version="3.10.0")
-        self.assertEqual(provenance["compute_units"], 96)
-        self.assertEqual(provenance["compute_unit_kind"], "CU")
         self.assertEqual(provenance["shared_bytes_per_block"], 320 * 1024)
-        self.assertEqual(provenance["numbers_source"], "declared_profile")
         # The labels come from the architecture, in fixed wording. There's
         # no input they could have been copied from.
         self.assertEqual(provenance["part"], "gfx1250")
@@ -229,10 +208,10 @@ class CaseSchemaTest(unittest.TestCase):
         self.assertEqual(case_schema_problems(case), [])
 
         for name, broken in {
-            "launched": {**provenance, "launched": True},
-            "timed unknown": {**provenance, "timed": None},
-            "reported name": {**provenance, "reported_name": "a device"},
-            "driver numbers": {**provenance, "numbers_source": "triton_driver"},
+            "reported arch id": {
+                **provenance,
+                "reported_arch_id": "gfx1250:sramecc+:xnack-",
+            },
         }.items():
             with self.subTest(name=name):
                 self.assertTrue(provenance_problems(broken, "gfx1250"))
@@ -269,7 +248,7 @@ class CaseSchemaTest(unittest.TestCase):
             "measured on node7.lab.example",
             "serial 12345",
         )
-        for field in ("part", "partition", "reported_name"):
+        for field in ("part", "partition"):
             for identity in identities:
                 with self.subTest(field=field, identity=identity):
                     provenance = {**DEVICE, field: identity}
@@ -285,7 +264,6 @@ class CaseSchemaTest(unittest.TestCase):
                     **DEVICE,
                     "part": "AMD Instinct MI300X",
                     "partition": "full",
-                    "reported_name": "AMD Instinct MI300X",
                 },
                 "gfx942",
             ),
@@ -302,6 +280,28 @@ class CaseSchemaTest(unittest.TestCase):
         )
         self.assertEqual(
             case_schema_problems(_case(provenance={**DEVICE, "detail": "x"})),
+            [],
+        )
+
+    def test_retired_provenance_fields_are_neither_required_nor_forbidden(
+        self,
+    ) -> None:
+        # The Dec 2026 clear-drop (compute counts, driver identity strings,
+        # source labels, launch/timing flags): writers no longer emit them,
+        # but scopes that have not regenerated yet may still carry any mix.
+        legacy = {
+            **DEVICE,
+            "compute_units": 100,
+            "compute_unit_kind": "CU",
+            "reported_name": "AMD Radeon Graphics",
+            "numbers_source": "triton_driver",
+            "identity_source": "declared",
+            "launched": None,
+            "timed": None,
+        }
+        self.assertEqual(provenance_problems(legacy, "gfx942"), [])
+        self.assertEqual(
+            case_schema_problems(_case(provenance=legacy)),
             [],
         )
 

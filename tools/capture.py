@@ -213,7 +213,7 @@ def _device_provenance(
         )
     missing = [
         field
-        for field in ("multiprocessor_count", "max_shared_mem", "warpSize")
+        for field in ("max_shared_mem", "warpSize")
         if field not in driver_properties
     ]
     if missing:
@@ -235,19 +235,10 @@ def _device_provenance(
         "arch": arch,
         "part": part,
         "partition": partition,
-        "compute_units": driver_properties["multiprocessor_count"],
-        "compute_unit_kind": "CU" if backend == "hip" else "SM",
         "warp_size": driver_properties["warpSize"],
         "shared_bytes_per_block": driver_properties["max_shared_mem"],
-        "reported_name": str(getattr(properties, "name", "") or ""),
         "reported_arch_id": reported_arch_id,
-        "numbers_source": "triton_driver",
-        "identity_source": "declared",
         "triton_version": triton_version,
-        # Capture hooks also see compiles and retained tuning alternatives,
-        # so one run-level object can't honestly claim either per case.
-        "launched": None,
-        "timed": None,
     }
     problems = provenance_problems(provenance, arch)
     if problems:
