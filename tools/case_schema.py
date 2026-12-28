@@ -20,7 +20,6 @@ below -- always fails.
 The provenance object has exactly these keys::
 
     kind                   "device" | "compile_only"
-    backend                "hip" | "cuda", as the arch implies
     arch                   the case arch
     part, partition        a public label; fixed from the arch compile-only
     warp_size              positive int, checked for known arches
@@ -139,7 +138,6 @@ _INDEX_DTYPES = frozenset({"int16", "uint16", "int32", "uint32", "int64", "uint6
 PROVENANCE_KEYS = frozenset(
     {
         "kind",
-        "backend",
         "arch",
         "part",
         "partition",
@@ -151,12 +149,15 @@ PROVENANCE_KEYS = frozenset(
 )
 
 # Retired provenance fields (Dec 2026): device-count and driver-identity
-# annotations with no codegen content. Writers no longer emit them, but
-# scopes that have not regenerated yet may still carry them, so each is
-# neither required nor an error here -- just ignored, like `detail`.
+# annotations with no codegen content, plus the arch-implied backend the
+# validator recomputes from the arch instead of reading. Writers no longer
+# emit them, but scopes that have not regenerated yet may still carry
+# them, so each is neither required nor an error here -- just ignored,
+# like `detail`.
 _RETIRED_PROVENANCE_KEYS = frozenset(
     {
         "detail",
+        "backend",
         "compute_units",
         "compute_unit_kind",
         "reported_name",
@@ -290,15 +291,12 @@ def _kind_problems(provenance: Mapping) -> list[str]:
 
 
 def _arch_problems(provenance: Mapping, arch: str) -> list[str]:
-    backend = backend_for_arch(arch)
-    if backend is None:
+    # The backend is implied by the arch (hip for gfx*, cuda for sm*), so
+    # it is recomputed here, never read from the stored provenance: a
+    # retired `backend` key on an old record is ignored outright.
+    if backend_for_arch(arch) is None:
         return [f"unknown arch {arch!r}"]
     problems = []
-    if provenance.get("backend") != backend:
-        problems.append(
-            f"provenance.backend must be {backend!r} for {arch}, "
-            f"got {provenance.get('backend')!r}"
-        )
     warp = provenance.get("warp_size")
     if _is_int(warp) and warp > 0:
         known = _KNOWN_WARP_SIZES.get(arch)
@@ -801,7 +799,6 @@ def compile_only_provenance(profile_record: Mapping, *, triton_version: str) -> 
     missing = sorted(
         {
             "kind",
-            "backend",
             "arch",
             "warp_size",
             "num_cus",
@@ -819,7 +816,6 @@ def compile_only_provenance(profile_record: Mapping, *, triton_version: str) -> 
     return _checked(
         {
             "kind": "compile_only",
-            "backend": profile_record["backend"],
             "arch": arch,
             "part": arch,
             "partition": "logical device",

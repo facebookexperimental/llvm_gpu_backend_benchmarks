@@ -231,7 +231,6 @@ def _device_provenance(
         )
     provenance = {
         "kind": "device",
-        "backend": backend,
         "arch": arch,
         "part": part,
         "partition": partition,

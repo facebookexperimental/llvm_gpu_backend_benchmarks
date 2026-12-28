@@ -32,7 +32,6 @@ except ImportError:
 # about a real part.
 DEVICE = {
     "kind": "device",
-    "backend": "hip",
     "arch": "gfx942",
     "part": "test part (not a real part)",
     "partition": "test partition (not a real partition)",
@@ -115,7 +114,6 @@ class CaseSchemaTest(unittest.TestCase):
     def test_nvidia_int_target_and_capability(self) -> None:
         provenance = {
             **DEVICE,
-            "backend": "cuda",
             "arch": "sm90",
             "warp_size": 32,
             "reported_arch_id": "9.0",
@@ -163,7 +161,6 @@ class CaseSchemaTest(unittest.TestCase):
             "blank part": {**DEVICE, "part": "  "},
             "null partition": {**DEVICE, "partition": None},
             "extra key": {**DEVICE, "hostname": "h"},
-            "wrong backend": {**DEVICE, "backend": "cuda"},
             "wrong warp": {**DEVICE, "warp_size": 32},
             "wrong reported arch": {**DEVICE, "reported_arch_id": "gfx9420"},
         }
@@ -203,6 +200,7 @@ class CaseSchemaTest(unittest.TestCase):
         self.assertEqual(provenance["part"], "gfx1250")
         self.assertEqual(provenance["partition"], "logical device")
         self.assertNotIn("detail", provenance)
+        self.assertNotIn("backend", provenance)
         self.assertEqual(provenance["triton_version"], "3.10.0")
         case = _case(arch="gfx1250", target_arch="gfx1250", provenance=provenance)
         self.assertEqual(case_schema_problems(case), [])
@@ -289,8 +287,19 @@ class CaseSchemaTest(unittest.TestCase):
         # The Dec 2026 clear-drop (compute counts, driver identity strings,
         # source labels, launch/timing flags): writers no longer emit them,
         # but scopes that have not regenerated yet may still carry any mix.
+        # `backend` joined the retired set later (it is implied by the
+        # arch, so the validator recomputes it instead of reading the
+        # stored copy): an old record carrying it -- even a wrong one --
+        # still validates.
+        for backend in ("hip", "cuda"):
+            with self.subTest(backend=backend):
+                self.assertEqual(
+                    provenance_problems({**DEVICE, "backend": backend}, "gfx942"),
+                    [],
+                )
         legacy = {
             **DEVICE,
+            "backend": "hip",
             "compute_units": 100,
             "compute_unit_kind": "CU",
             "reported_name": "AMD Radeon Graphics",
