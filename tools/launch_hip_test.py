@@ -561,7 +561,6 @@ class RecordTest(unittest.TestCase):
 # target, and neither is a claim about a real part here.
 _TEST_PROVENANCE = {
     "kind": "device",
-    "arch": "gfx950",
     "part": "test part (not a real part)",
     "partition": "test partition (not a real partition)",
     "warp_size": 64,

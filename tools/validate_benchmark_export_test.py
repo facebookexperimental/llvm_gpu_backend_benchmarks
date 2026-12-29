@@ -99,7 +99,6 @@ def _write_case(root: str, llir: str = _CLEAN_LLIR) -> str:
 
 _PROVENANCE = {
     "kind": "device",
-    "arch": "gfx942",
     "part": "test part (not a real part)",
     "partition": "test partition (not a real partition)",
     "warp_size": 64,

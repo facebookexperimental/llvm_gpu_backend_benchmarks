@@ -32,7 +32,6 @@ except ImportError:
 # about a real part.
 DEVICE = {
     "kind": "device",
-    "arch": "gfx942",
     "part": "test part (not a real part)",
     "partition": "test partition (not a real partition)",
     "warp_size": 64,
@@ -114,7 +113,6 @@ class CaseSchemaTest(unittest.TestCase):
     def test_nvidia_int_target_and_capability(self) -> None:
         provenance = {
             **DEVICE,
-            "arch": "sm90",
             "warp_size": 32,
             "reported_arch_id": "9.0",
         }
@@ -200,6 +198,7 @@ class CaseSchemaTest(unittest.TestCase):
         self.assertEqual(provenance["part"], "gfx1250")
         self.assertEqual(provenance["partition"], "logical device")
         self.assertNotIn("detail", provenance)
+        self.assertNotIn("arch", provenance)
         self.assertNotIn("backend", provenance)
         self.assertEqual(provenance["triton_version"], "3.10.0")
         case = _case(arch="gfx1250", target_arch="gfx1250", provenance=provenance)
@@ -290,11 +289,19 @@ class CaseSchemaTest(unittest.TestCase):
         # `backend` joined the retired set later (it is implied by the
         # arch, so the validator recomputes it instead of reading the
         # stored copy): an old record carrying it -- even a wrong one --
-        # still validates.
+        # still validates. `arch` joined it later still (the record-level
+        # arch carries filing and validation instead): an old record
+        # carrying it -- even a wrong one -- still validates.
         for backend in ("hip", "cuda"):
             with self.subTest(backend=backend):
                 self.assertEqual(
                     provenance_problems({**DEVICE, "backend": backend}, "gfx942"),
+                    [],
+                )
+        for arch in ("gfx942", "sm90"):
+            with self.subTest(arch=arch):
+                self.assertEqual(
+                    provenance_problems({**DEVICE, "arch": arch}, "gfx942"),
                     [],
                 )
         legacy = {

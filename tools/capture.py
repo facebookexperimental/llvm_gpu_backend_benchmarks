@@ -231,7 +231,6 @@ def _device_provenance(
         )
     provenance = {
         "kind": "device",
-        "arch": arch,
         "part": part,
         "partition": partition,
         "warp_size": driver_properties["warpSize"],

@@ -20,7 +20,6 @@ below -- always fails.
 The provenance object has exactly these keys::
 
     kind                   "device" | "compile_only"
-    arch                   the case arch
     part, partition        a public label; fixed from the arch compile-only
     warp_size              positive int, checked for known arches
     shared_bytes_per_block positive int: LDS/shared capacity per workgroup
@@ -138,7 +137,6 @@ _INDEX_DTYPES = frozenset({"int16", "uint16", "int32", "uint32", "int64", "uint6
 PROVENANCE_KEYS = frozenset(
     {
         "kind",
-        "arch",
         "part",
         "partition",
         "warp_size",
@@ -150,13 +148,16 @@ PROVENANCE_KEYS = frozenset(
 
 # Retired provenance fields (Dec 2026): device-count and driver-identity
 # annotations with no codegen content, plus the arch-implied backend the
-# validator recomputes from the arch instead of reading. Writers no longer
-# emit them, but scopes that have not regenerated yet may still carry
-# them, so each is neither required nor an error here -- just ignored,
-# like `detail`.
+# validator recomputes from the arch instead of reading, plus the case
+# arch itself (the record-level arch carries filing and validation, and
+# the trainer checks it against the capture config there). Writers no
+# longer emit them, but scopes that have not regenerated yet may still
+# carry them, so each is neither required nor an error here -- just
+# ignored, like `detail`.
 _RETIRED_PROVENANCE_KEYS = frozenset(
     {
         "detail",
+        "arch",
         "backend",
         "compute_units",
         "compute_unit_kind",
@@ -339,13 +340,12 @@ def provenance_problems(provenance: object, arch: str) -> list[str]:
             problems.append(f"provenance is missing {missing}")
         if extra:
             problems.append(f"provenance carries unknown keys {extra}")
-    for field in ("arch", "part", "partition", "triton_version"):
+    for field in ("part", "partition", "triton_version"):
         if not _nonempty(provenance.get(field)):
             problems.append(f"provenance.{field} must be a non-empty string")
-    if _nonempty(provenance.get("arch")) and provenance["arch"] != arch:
-        problems.append(
-            f"provenance.arch {provenance['arch']!r} doesn't match the case arch {arch!r}"
-        )
+    # A retired `arch` key on an old record is ignored outright, like
+    # `backend`: the record-level arch carries the filing check and the
+    # trainer's config check, never the stored provenance copy.
     for field in ("warp_size", "shared_bytes_per_block"):
         if not _is_int(provenance.get(field)) or provenance[field] <= 0:
             problems.append(f"provenance.{field} must be a positive int")
@@ -816,7 +816,6 @@ def compile_only_provenance(profile_record: Mapping, *, triton_version: str) -> 
     return _checked(
         {
             "kind": "compile_only",
-            "arch": arch,
             "part": arch,
             "partition": "logical device",
             "warp_size": profile_record["warp_size"],

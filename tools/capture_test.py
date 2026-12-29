@@ -206,6 +206,7 @@ class DeviceProvenanceTest(unittest.TestCase):
         provenance = _provenance()
         self.assertEqual(provenance["shared_bytes_per_block"], 65536)
         self.assertEqual(provenance["reported_arch_id"], "gfx942:xnack-")
+        self.assertNotIn("arch", provenance)
         nvidia = _provenance("sm90")
         # Opt-in shared memory, not torch's static 49152-byte budget.
         self.assertEqual(nvidia["shared_bytes_per_block"], 232448)
