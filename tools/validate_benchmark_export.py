@@ -283,6 +283,32 @@ def _manifest_coverage(
     return problems
 
 
+def manifest_compile_only_targets(manifest: dict) -> set[tuple[str, str]]:
+    """(source, target) pairs the manifest says compiled compile-only.
+
+    The per-recipe profile-hash map is the manifest-aware per-case kind
+    read path: once `kind` leaves the records, this map is what still
+    says which recipes compiled without a device. It is per
+    (source, target), not per case -- mixed trees (a live re-export over
+    part of a compile-only tree, or the reverse) are a supported state,
+    so the map can never be a per-case default. The record's own
+    `reported_arch_id` nullability (see case_schema) stays the per-case
+    ground truth; this set only says which recipes the manifest claims.
+    Malformed maps yield the empty set instead of raising: shape
+    problems belong to `_profile_hash_problems`.
+    """
+    hashes = manifest.get("compile_only_profile_hashes")
+    if not isinstance(hashes, dict):
+        return set()
+    return {
+        (source, target)
+        for source, targets in hashes.items()
+        if isinstance(source, str) and isinstance(targets, dict)
+        for target in targets
+        if isinstance(target, str)
+    }
+
+
 def _profile_hash_problems(manifest: dict, artifacts: list) -> list[str]:
     """Per-recipe compile-only profile hashes have to name recipes that exist."""
     hashes = manifest.get("compile_only_profile_hashes")
@@ -313,6 +339,29 @@ def _profile_hash_problems(manifest: dict, artifacts: list) -> list[str]:
                     f"compile_only_profile_hashes names {source}/{target}, "
                     "which the manifest doesn't carry"
                 )
+    # A hash with no compile-only-dispatching case filed under it is
+    # stale: the writer sets the hash exactly when a run files a
+    # non-failed compile-only entry, and clears it when a live run
+    # covers the recipe. Mixed targets pass with a single
+    # compile-only record, so partial live re-exports don't trip this.
+    by_recipe: dict[tuple, list] = {}
+    for artifact in artifacts:
+        if isinstance(artifact, dict):
+            by_recipe.setdefault(
+                (artifact.get("source"), artifact.get("target")), []
+            ).append(artifact)
+    for source, target in sorted(manifest_compile_only_targets(manifest)):
+        if (source, target) not in recipes:
+            continue  # Already reported as a dangling name above.
+        if not any(
+            isinstance(entry.get("provenance"), dict)
+            and entry["provenance"].get("reported_arch_id") is None
+            for entry in by_recipe.get((source, target), [])
+        ):
+            problems.append(
+                f"compile_only_profile_hashes names {source}/{target}, "
+                "but no filed case dispatches compile-only (stale hash?)"
+            )
     return problems
 
 

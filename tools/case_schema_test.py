@@ -204,10 +204,21 @@ class CaseSchemaTest(unittest.TestCase):
         case = _case(arch="gfx1250", target_arch="gfx1250", provenance=provenance)
         self.assertEqual(case_schema_problems(case), [])
 
+        # Dispatch keys off reported_arch_id nullability, not kind: a
+        # reported id that agrees with the arch validates as a device
+        # record even though the stored kind says compile_only, while a
+        # disagreeing one still fails the arch-agreement honesty check.
+        self.assertEqual(
+            provenance_problems(
+                {**provenance, "reported_arch_id": "gfx1250:sramecc+:xnack-"},
+                "gfx1250",
+            ),
+            [],
+        )
         for name, broken in {
             "reported arch id": {
                 **provenance,
-                "reported_arch_id": "gfx1250:sramecc+:xnack-",
+                "reported_arch_id": "gfx942:sramecc+:xnack-",
             },
         }.items():
             with self.subTest(name=name):
@@ -320,6 +331,82 @@ class CaseSchemaTest(unittest.TestCase):
             case_schema_problems(_case(provenance=legacy)),
             [],
         )
+
+    def test_dispatch_keys_off_reported_arch_id_nullability(self) -> None:
+        device = {k: v for k, v in DEVICE.items() if k != "kind"}
+        compile_only = {
+            "part": "gfx1250",
+            "partition": "logical device",
+            "warp_size": 32,
+            "shared_bytes_per_block": 320 * 1024,
+            "reported_arch_id": None,
+            "triton_version": "3.10.0",
+        }
+        # Null takes the compile-only checks; anything else takes the
+        # device checks including arch agreement. The stored kind, when
+        # present, changes nothing either way.
+        passing = [
+            (device, "gfx942"),
+            ({**device, "kind": "device"}, "gfx942"),
+            ({**device, "kind": "compile_only"}, "gfx942"),
+            ({**device, "kind": "banana"}, "gfx942"),
+            (compile_only, "gfx1250"),
+            ({**compile_only, "kind": "compile_only"}, "gfx1250"),
+            ({**compile_only, "reported_arch_id": "gfx1250"}, "gfx1250"),
+            # A stored kind that contradicts the per-record signal is
+            # ignored: null reported still takes the compile-only branch.
+            ({"kind": "device", **compile_only}, "gfx1250"),
+        ]
+        for provenance, arch in passing:
+            with self.subTest(provenance=provenance, arch=arch):
+                self.assertEqual(provenance_problems(provenance, arch), [])
+        failing = [
+            # A blank id is neither a null claim nor a device claim.
+            ({**device, "reported_arch_id": ""}, "gfx942"),
+            ({**device, "reported_arch_id": "  "}, "gfx942"),
+            ({**compile_only, "reported_arch_id": ""}, "gfx1250"),
+            # Non-string ids fail the device non-empty-string requirement.
+            ({**device, "reported_arch_id": True}, "gfx942"),
+            ({**device, "reported_arch_id": 123}, "gfx942"),
+            # A non-null id must agree with the arch: the live honesty
+            # check, and the one kind can no longer excuse or erase.
+            ({**device, "reported_arch_id": "gfx950"}, "gfx942"),
+            (
+                {**compile_only, "reported_arch_id": "gfx942"},
+                "gfx1250",
+            ),
+        ]
+        for provenance, arch in failing:
+            with self.subTest(provenance=provenance, arch=arch):
+                self.assertTrue(provenance_problems(provenance, arch))
+                self.assertTrue(
+                    case_schema_problems(
+                        _case(
+                            arch=arch,
+                            target_arch=arch,
+                            provenance=provenance,
+                        )
+                    )
+                )
+
+    def test_retired_kind_is_neither_required_nor_forbidden(self) -> None:
+        # The kind-decoupling refactor (Dec 2026): writers still emit
+        # kind, but nothing dispatches on it. Old records carrying it
+        # validate, and kind-free records validate identically.
+        with_kind = dict(DEVICE)
+        without_kind = {k: v for k, v in DEVICE.items() if k != "kind"}
+        self.assertEqual(provenance_problems(with_kind, "gfx942"), [])
+        self.assertEqual(provenance_problems(without_kind, "gfx942"), [])
+        self.assertEqual(case_schema_problems(_case()), [])
+        self.assertEqual(case_schema_problems(_case(provenance=without_kind)), [])
+        # A contradictory or unknown kind value is ignored outright, like
+        # a retired `backend`: the per-record signal decides the branch.
+        for kind in ("compile_only", "banana", None, ""):
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    provenance_problems({**without_kind, "kind": kind}, "gfx942"),
+                    [],
+                )
 
     def test_declared_indirect_buffers_pass(self) -> None:
         launch = _indirect_launch()

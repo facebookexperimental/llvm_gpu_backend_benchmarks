@@ -19,8 +19,12 @@ below -- always fails.
 
 The provenance object has exactly these keys::
 
-    kind                   "device" | "compile_only"
     part, partition        a public label; fixed from the arch compile-only
+                           (a retired `kind` key -- "device" |
+                           "compile_only" -- is tolerated but never read:
+                           the validator dispatches on `reported_arch_id`
+                           nullability instead, and the exporters take an
+                           explicit compile-only flag)
     warp_size              positive int, checked for known arches
     shared_bytes_per_block positive int: LDS/shared capacity per workgroup
     reported_arch_id       full gcnArchName or CUDA capability,
@@ -136,7 +140,6 @@ _INDEX_DTYPES = frozenset({"int16", "uint16", "int32", "uint32", "int64", "uint6
 
 PROVENANCE_KEYS = frozenset(
     {
-        "kind",
         "part",
         "partition",
         "warp_size",
@@ -154,11 +157,18 @@ PROVENANCE_KEYS = frozenset(
 # longer emit them, but scopes that have not regenerated yet may still
 # carry them, so each is neither required nor an error here -- just
 # ignored, like `detail`.
+# `kind` joined the tolerated set with the kind-decoupling refactor:
+# writers still emit it, but nothing dispatches on it anymore -- the
+# validator reads `reported_arch_id` nullability and the exporters take
+# an explicit compile-only flag -- so a record carrying it (even a stale
+# or contradictory value) validates exactly as the same record without
+# it. Writer deletion is a follow-up; this set is what lets it land.
 _RETIRED_PROVENANCE_KEYS = frozenset(
     {
         "detail",
         "arch",
         "backend",
+        "kind",
         "compute_units",
         "compute_unit_kind",
         "reported_name",
@@ -246,7 +256,7 @@ def is_legacy_case(record: Mapping) -> bool:
 def _reported_arch_problems(provenance: Mapping, arch: str) -> list[str]:
     reported = provenance.get("reported_arch_id")
     if not _nonempty(reported):
-        return []  # The kind check already reports a missing reported id.
+        return []  # The device branch already reports a missing reported id.
     reported = str(reported).strip()
     if arch.startswith("gfx"):
         # gcnArchName carries feature suffixes ("gfx942:sramecc+:xnack-"),
@@ -282,13 +292,13 @@ def _device_problems(provenance: Mapping) -> list[str]:
     return problems
 
 
-def _kind_problems(provenance: Mapping) -> list[str]:
-    kind = provenance.get("kind")
-    if kind == "compile_only":
-        return _compile_only_problems(provenance)
-    if kind == "device":
-        return _device_problems(provenance)
-    return [f"provenance.kind must be 'device' or 'compile_only', got {kind!r}"]
+# There is deliberately no kind dispatch left: `kind` is tolerated but
+# never read (see _RETIRED_PROVENANCE_KEYS). The branch a record takes is
+# decided by `reported_arch_id` nullability alone -- null takes the
+# compile-only checks, anything else takes the device checks including
+# the arch-agreement honesty check -- so a record whose stored kind
+# contradicts its reported id validates exactly as the same record
+# without the kind key.
 
 
 def _arch_problems(provenance: Mapping, arch: str) -> list[str]:
@@ -352,8 +362,10 @@ def provenance_problems(provenance: object, arch: str) -> list[str]:
 
     problems.extend(_identity_problems(provenance))
     problems.extend(_arch_problems(provenance, arch))
-    problems.extend(_kind_problems(provenance))
-    if provenance.get("kind") == "device":
+    if provenance.get("reported_arch_id") is None:
+        problems.extend(_compile_only_problems(provenance))
+    else:
+        problems.extend(_device_problems(provenance))
         problems.extend(_reported_arch_problems(provenance, arch))
     return problems
 

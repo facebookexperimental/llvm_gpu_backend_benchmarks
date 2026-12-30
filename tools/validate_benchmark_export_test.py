@@ -10,24 +10,28 @@ import unittest
 
 try:
     from triton.benchmarks.tools.validate_benchmark_export import (
+        _profile_hash_problems,
         check_benchmark_only,
         check_hashes,
         check_llir_structure,
         find_generated_problems,
         find_loc_problems,
         main,
+        manifest_compile_only_targets,
         validate_tree,
     )
 except ImportError:
     # Plain python3 (no buck packaging): the module lives next to this test.
     # pyrefly: ignore [missing-import]
     from validate_benchmark_export import (
+        _profile_hash_problems,
         check_benchmark_only,
         check_hashes,
         check_llir_structure,
         find_generated_problems,
         find_loc_problems,
         main,
+        manifest_compile_only_targets,
         validate_tree,
     )
 
@@ -204,9 +208,13 @@ class SchemaTest(unittest.TestCase):
             "shared over capacity": lambda i: i.update(
                 launch={"block": {"shared": 65537}}
             ),
-            "compile_only device id": lambda i: i["provenance"].update(
+            # A stored kind that contradicts the per-record signal is
+            # ignored: kind=compile_only with an agreeing device id is a
+            # device-honest record, not a failure. Only a disagreeing id
+            # still fails the arch-agreement honesty check.
+            "compile_only kind, wrong-arch device id": lambda i: i["provenance"].update(
                 kind="compile_only",
-                reported_arch_id="gfx942:xnack-",
+                reported_arch_id="gfx950:xnack-",
             ),
         }
         for name, mutate in mutations.items():
@@ -215,6 +223,107 @@ class SchemaTest(unittest.TestCase):
                 _make_current(tmp, mutate)
                 report = validate_tree(tmp, "gfx942")
                 self.assertIn("tlx_ops/mm/case1", report["failures"])
+
+    def test_kind_free_and_contradictory_kind_records_validate(self) -> None:
+        passing = {
+            "kind-free device record": lambda i: i["provenance"].pop("kind"),
+            "compile_only kind, agreeing device id": lambda i: i["provenance"].update(
+                kind="compile_only",
+                reported_arch_id="gfx942:xnack-",
+            ),
+            "unknown kind, agreeing device id": lambda i: i["provenance"].update(
+                kind="banana",
+            ),
+            "device kind, null reported id": lambda i: i["provenance"].update(
+                kind="device",
+                reported_arch_id=None,
+            ),
+        }
+        for name, mutate in passing.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                _write_case(tmp)
+                _make_current(tmp, mutate)
+                self.assertEqual(validate_tree(tmp, "gfx942")["failures"], {})
+
+    def test_compile_only_record_passes_and_feeds_the_hash_map(self) -> None:
+        compile_only = {
+            "part": "gfx942",
+            "partition": "logical device",
+            "warp_size": 64,
+            "shared_bytes_per_block": 65536,
+            "reported_arch_id": None,
+            "triton_version": "3.10.0",
+        }
+        digest = "ab" * 32
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_case(tmp)
+            _make_current(tmp, lambda i: i["provenance"].update(compile_only))
+            path = os.path.join(tmp, "gfx942", "manifest.json")
+            with open(path) as f:
+                manifest = json.load(f)
+            manifest["compile_only_profile_hashes"] = {"tlx_ops": {"mm": digest}}
+            with open(path, "w") as f:
+                json.dump(manifest, f)
+            self.assertEqual(validate_tree(tmp, "gfx942")["failures"], {})
+
+    def test_stale_profile_hash_without_a_compile_only_case_fails(self) -> None:
+        digest = "ab" * 32
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_case(tmp)
+            _make_current(tmp)
+            path = os.path.join(tmp, "gfx942", "manifest.json")
+            with open(path) as f:
+                manifest = json.load(f)
+            manifest["compile_only_profile_hashes"] = {"tlx_ops": {"mm": digest}}
+            with open(path, "w") as f:
+                json.dump(manifest, f)
+            report = validate_tree(tmp, "gfx942")
+            self.assertTrue(
+                any("stale hash" in p for p in report["failures"]["manifest.json"])
+            )
+
+    def test_manifest_compile_only_targets_read_path(self) -> None:
+        digest = "ab" * 32
+        device = dict(_PROVENANCE)
+        compile_only = {**_PROVENANCE, "reported_arch_id": None}
+        legacy = {"arch": "gfx942"}
+        mm = {"source": "tlx_ops", "target": "mm", "provenance": device}
+        mm_free = {"source": "tlx_ops", "target": "mm", "provenance": compile_only}
+        mm_legacy = {"source": "tlx_ops", "target": "mm"}
+        hashed = {"compile_only_profile_hashes": {"tlx_ops": {"mm": digest}}}
+        self.assertEqual(manifest_compile_only_targets(hashed), {("tlx_ops", "mm")})
+        self.assertEqual(manifest_compile_only_targets({}), set())
+        self.assertEqual(
+            manifest_compile_only_targets({"compile_only_profile_hashes": []}),
+            set(),
+        )
+        self.assertEqual(
+            manifest_compile_only_targets(
+                {"compile_only_profile_hashes": {"tlx_ops": ["mm"]}}
+            ),
+            set(),
+        )
+        # No map: vacuous. A map that names nothing filed is still the
+        # pre-existing dangling-name failure, not a stale hash.
+        self.assertEqual(_profile_hash_problems({}, [mm]), [])
+        self.assertTrue(
+            any("doesn't carry" in p for p in _profile_hash_problems(hashed, []))
+        )
+        # A compile-only-dispatching case -- kind-free or stamped --
+        # satisfies the hash; mixed targets pass with just one.
+        self.assertEqual(_profile_hash_problems(hashed, [mm_free]), [])
+        self.assertEqual(
+            _profile_hash_problems(
+                hashed, [{**mm_free, "provenance": {"reported_arch_id": None}}]
+            ),
+            [],
+        )
+        self.assertEqual(_profile_hash_problems(hashed, [mm_free, mm]), [])
+        # Device-only and legacy-only filings under a hash are stale.
+        for artifacts in ([mm], [mm_legacy]):
+            with self.subTest(artifacts=artifacts):
+                problems = _profile_hash_problems(hashed, artifacts)
+                self.assertTrue(any("stale hash" in p for p in problems), problems)
 
     def test_llir_triple_and_manifest_provenance_must_agree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
