@@ -360,36 +360,28 @@ def amd_codegen_options(metadata) -> dict | None:
 
 
 def describe_compiled(kernel) -> dict:
-    """Extract backend/arch/options/config from a CompiledKernel (never raises)."""
-    info: dict = {"name": getattr(kernel, "name", "unknown")}
+    """Extract arch/cluster/options from a CompiledKernel (never raises).
+
+    The retired compile-group fields (name, target, num_warps, num_ctas,
+    num_stages, ctas_per_cga, backend, stages_present) are no longer
+    emitted: nothing reads the stored copy (see _RETIRED_COMPILE_KEYS in
+    case_schema). target_arch and codegen_options stay.
+    """
+    info: dict = {}
     try:
         metadata = getattr(kernel, "metadata", None)
         if metadata is not None:
-            for attr in (
-                "target",
-                "num_warps",
-                "num_ctas",
-                "num_stages",
-                "cluster_dims",
-                "ctas_per_cga",
-            ):
-                try:
-                    info[attr] = _jsonable(getattr(metadata, attr))
-                except Exception:
-                    pass
             try:
-                info["target_arch"] = metadata.target.arch
+                info["cluster_dims"] = _jsonable(getattr(metadata, "cluster_dims"))
             except Exception:
                 pass
             try:
-                info["backend"] = type(metadata.target.backend).__name__
+                info["target_arch"] = metadata.target.arch
             except Exception:
                 pass
             options = amd_codegen_options(metadata)
             if options is not None:
                 info["codegen_options"] = options
-        asm = getattr(kernel, "asm", {}) or {}
-        info["stages_present"] = sorted(asm.keys())
     except Exception as e:
         info["describe_error"] = repr(e)
     return info
@@ -1016,11 +1008,6 @@ def write_case(
         for stage, text in texts.items()
     }
     desc = describe_compiled(kernel)
-    # stages_present mirrors what was exported (files above), not every
-    # stage the compiler produced: asm still carries ttgir at runtime (used
-    # e.g. by the torchtlx kernel filter in export_tlx_ops), but the file
-    # is no longer written.
-    desc["stages_present"] = sorted(files.keys())
     entry = {
         "manifest_version": MANIFEST_VERSION,
         "schema_version": CURRENT_SCHEMA_VERSION,
@@ -1029,7 +1016,7 @@ def write_case(
         "source": source,
         "target": target,
         "case": case,
-        "kernel_name": desc.get("name"),
+        "kernel_name": getattr(kernel, "name", "unknown"),
         "target_arch": desc.get("target_arch"),
         "launch": launch,
         "files": files,

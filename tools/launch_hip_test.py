@@ -642,7 +642,7 @@ class WriteCaseTest(unittest.TestCase):
             )
             self.assertEqual(set(entry["files"]), {"llir"})
             self.assertFalse(os.path.exists(os.path.join(tmp, "kernel.ttgir")))
-            self.assertEqual(entry["compile"]["stages_present"], ["llir"])
+            self.assertNotIn("stages_present", entry["compile"])
             with open(os.path.join(tmp, "kernel.llir")) as f:
                 text = f.read()
             self.assertIn(token, text)

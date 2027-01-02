@@ -161,6 +161,24 @@ class CodegenOptionsTest(unittest.TestCase):
             [["amdgpu-use-amdgpu-trackers", "false"]],
         )
 
+    def test_describe_compiled_drops_retired_compile_group(self) -> None:
+        kernel = _FakeKernel()
+        kernel.metadata = _FakeMetadata("hip")
+        desc = describe_compiled(kernel)
+        for field in (
+            "name",
+            "target",
+            "num_warps",
+            "num_ctas",
+            "num_stages",
+            "ctas_per_cga",
+            "backend",
+            "stages_present",
+        ):
+            self.assertNotIn(field, desc)
+        self.assertEqual(desc["target_arch"], "gfx950")
+        self.assertIn("codegen_options", desc)
+
 
 def _provenance(arch="gfx942", **overrides):
     """Device provenance from a fake query; the identity is a test input."""

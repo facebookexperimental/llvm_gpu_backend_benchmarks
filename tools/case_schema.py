@@ -183,6 +183,29 @@ _RETIRED_PROVENANCE_KEYS = frozenset(
     }
 )
 
+# Retired record.compile fields (Jan 2027): the compiler-echo group the
+# capture used to copy off the live CompiledKernel (kernel name, target,
+# launch geometry, backend identity, exported-stage list). Nothing reads
+# the stored copy -- replay rebuilds launch geometry from launch.block
+# (falling back to the LLIR), launch_hip rebuilds the faithful hsaco from
+# compile.codegen_options, and only the compile.target_arch cross-check
+# below reads the compile subdict -- so each retired key is neither
+# required nor forbidden here, just ignored. The code diff lands first so
+# corpora that still carry these keys keep validating (same landing order
+# as the provenance-retirement drops).
+_RETIRED_COMPILE_KEYS = frozenset(
+    {
+        "name",
+        "target",
+        "num_warps",
+        "num_ctas",
+        "num_stages",
+        "ctas_per_cga",
+        "backend",
+        "stages_present",
+    }
+)
+
 _ARCH_RE = re.compile(r"^(gfx\d+|sm\d+)$")
 _CAPABILITY_RE = re.compile(r"^(\d+)\.(\d+)$")
 _AMD_TRIPLE_RE = re.compile(r'target triple = "amdgpu(\d+)\.(\d+)-amd-amdhsa"')
@@ -762,6 +785,8 @@ def case_schema_problems(
         )
     elif target_arch != arch:
         problems.append(f"compiled for {target_arch!r}, filed under {arch!r}")
+    # Retired compile-group keys (see _RETIRED_COMPILE_KEYS) ride along
+    # opaquely here: only the target_arch cross-check reads the subdict.
     compile_info = record.get("compile")
     if isinstance(compile_info, dict) and compile_info.get("target_arch") is not None:
         described = normalized_target_arch(compile_info["target_arch"])

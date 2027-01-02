@@ -343,6 +343,43 @@ class CaseSchemaTest(unittest.TestCase):
             [],
         )
 
+    def test_retired_compile_fields_are_neither_required_nor_forbidden(
+        self,
+    ) -> None:
+        # The Jan 2027 compile-group drop (name, target, num_warps,
+        # num_ctas, num_stages, ctas_per_cga, backend, stages_present):
+        # writers no longer emit them, but scopes that have not
+        # regenerated yet may still carry any mix -- even wrong values --
+        # and validate exactly as the migrated record. Only the
+        # compile.target_arch cross-check still reads the subdict.
+        legacy_compile = {
+            "name": "k",
+            "target": "GPUTarget(backend='hip', arch='gfx942', warp_size=64)",
+            "num_warps": 8,
+            "num_ctas": 2,
+            "num_stages": 0,
+            "ctas_per_cga": [2, 1, 1],
+            "backend": "str",
+            "stages_present": ["llir", "ttgir"],
+            "target_arch": "gfx942",
+            "codegen_options": {},
+        }
+        self.assertEqual(case_schema_problems(_case(compile=legacy_compile)), [])
+        self.assertEqual(
+            case_schema_problems(
+                _case(compile={"target_arch": "gfx942", "codegen_options": {}})
+            ),
+            [],
+        )
+        self.assertEqual(case_schema_problems(_case()), [])
+        # The surviving cross-check still fires on a mistargeted compile.
+        self.assertNotEqual(
+            case_schema_problems(
+                _case(compile={**legacy_compile, "target_arch": "gfx950"})
+            ),
+            [],
+        )
+
     def test_dispatch_keys_off_reported_arch_id_nullability(self) -> None:
         device = {k: v for k, v in DEVICE.items() if k != "kind"}
         compile_only = {
