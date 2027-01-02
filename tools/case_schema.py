@@ -25,7 +25,6 @@ The provenance object has exactly these keys::
                            the validator dispatches on `reported_arch_id`
                            nullability instead, and the exporters take an
                            explicit compile-only flag)
-    warp_size              positive int, checked for known arches
     shared_bytes_per_block positive int: LDS/shared capacity per workgroup
     reported_arch_id       full gcnArchName or CUDA capability,
                            null iff compile_only
@@ -142,7 +141,6 @@ PROVENANCE_KEYS = frozenset(
     {
         "part",
         "partition",
-        "warp_size",
         "shared_bytes_per_block",
         "reported_arch_id",
         "triton_version",
@@ -163,12 +161,18 @@ PROVENANCE_KEYS = frozenset(
 # an explicit compile-only flag -- so a record carrying it (even a stale
 # or contradictory value) validates exactly as the same record without
 # it. Writer deletion is a follow-up; this set is what lets it land.
+# `warp_size` joined the tolerated set with the warp/channel drop: the
+# width is implied by the arch (replay recomputes it via warp_size_for_arch
+# and its mirrors), so the validator no longer reads the stored copy --
+# an old record carrying it, even a wrong width, validates exactly as
+# the same record without it.
 _RETIRED_PROVENANCE_KEYS = frozenset(
     {
         "detail",
         "arch",
         "backend",
         "kind",
+        "warp_size",
         "compute_units",
         "compute_unit_kind",
         "reported_name",
@@ -179,11 +183,6 @@ _RETIRED_PROVENANCE_KEYS = frozenset(
     }
 )
 
-# Warp/wavefront width for the arches the corpus carries. An arch that isn't
-# listed still has to look like a GPU arch and carry a plausible width, so
-# adding one to the corpus doesn't need a schema change in the same diff --
-# but listing it here is what makes the check exact.
-_KNOWN_WARP_SIZES = {"gfx942": 64, "gfx950": 64, "gfx1250": 32, "sm90": 32, "sm100": 32}
 _ARCH_RE = re.compile(r"^(gfx\d+|sm\d+)$")
 _CAPABILITY_RE = re.compile(r"^(\d+)\.(\d+)$")
 _AMD_TRIPLE_RE = re.compile(r'target triple = "amdgpu(\d+)\.(\d+)-amd-amdhsa"')
@@ -304,18 +303,13 @@ def _device_problems(provenance: Mapping) -> list[str]:
 def _arch_problems(provenance: Mapping, arch: str) -> list[str]:
     # The backend is implied by the arch (hip for gfx*, cuda for sm*), so
     # it is recomputed here, never read from the stored provenance: a
-    # retired `backend` key on an old record is ignored outright.
+    # retired `backend` key on an old record is ignored outright. The
+    # warp width is implied the same way (replay recomputes it from the
+    # arch via warp_size_for_arch): a retired `warp_size` key on an old
+    # record is likewise ignored outright, not checked against a table.
     if backend_for_arch(arch) is None:
         return [f"unknown arch {arch!r}"]
-    problems = []
-    warp = provenance.get("warp_size")
-    if _is_int(warp) and warp > 0:
-        known = _KNOWN_WARP_SIZES.get(arch)
-        if known is not None and warp != known:
-            problems.append(f"provenance.warp_size must be {known} for {arch}")
-        elif known is None and warp not in (32, 64):
-            problems.append(f"provenance.warp_size {warp} isn't a warp width")
-    return problems
+    return []
 
 
 def _identity_problems(provenance: Mapping) -> list[str]:
@@ -356,9 +350,11 @@ def provenance_problems(provenance: object, arch: str) -> list[str]:
     # A retired `arch` key on an old record is ignored outright, like
     # `backend`: the record-level arch carries the filing check and the
     # trainer's config check, never the stored provenance copy.
-    for field in ("warp_size", "shared_bytes_per_block"):
-        if not _is_int(provenance.get(field)) or provenance[field] <= 0:
-            problems.append(f"provenance.{field} must be a positive int")
+    if (
+        not _is_int(provenance.get("shared_bytes_per_block"))
+        or provenance["shared_bytes_per_block"] <= 0
+    ):
+        problems.append("provenance.shared_bytes_per_block must be a positive int")
 
     problems.extend(_identity_problems(provenance))
     problems.extend(_arch_problems(provenance, arch))
@@ -812,7 +808,6 @@ def compile_only_provenance(profile_record: Mapping, *, triton_version: str) -> 
         {
             "kind",
             "arch",
-            "warp_size",
             "num_cus",
             "lds_bytes",
         }
@@ -830,7 +825,6 @@ def compile_only_provenance(profile_record: Mapping, *, triton_version: str) -> 
             "kind": "compile_only",
             "part": arch,
             "partition": "logical device",
-            "warp_size": profile_record["warp_size"],
             "shared_bytes_per_block": profile_record["lds_bytes"],
             "reported_arch_id": None,
             "triton_version": triton_version,

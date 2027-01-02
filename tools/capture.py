@@ -233,7 +233,6 @@ def _device_provenance(
         "kind": "device",
         "part": part,
         "partition": partition,
-        "warp_size": driver_properties["warpSize"],
         "shared_bytes_per_block": driver_properties["max_shared_mem"],
         "reported_arch_id": reported_arch_id,
         "triton_version": triton_version,
@@ -1493,7 +1492,6 @@ def write_run_manifest(
     manifest = {
         "manifest_version": MANIFEST_VERSION,
         "arch": arch,
-        "triton_channel": "beta",
         "artifacts": [dict(entry) for entry in entries],
         "failures": failures,
     }
@@ -1644,7 +1642,6 @@ def append_run_manifest(
         manifest = {
             "manifest_version": MANIFEST_VERSION,
             "arch": arch,
-            "triton_channel": "beta",
             "artifacts": [],
             "failures": [],
         }

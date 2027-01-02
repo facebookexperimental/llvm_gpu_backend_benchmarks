@@ -154,12 +154,10 @@ class CaseSchemaTest(unittest.TestCase):
     def test_provenance_shape_and_types(self) -> None:
         mutations = {
             "missing provenance": None,
-            "bool warp size": {**DEVICE, "warp_size": True},
             "zero shared": {**DEVICE, "shared_bytes_per_block": 0},
             "blank part": {**DEVICE, "part": "  "},
             "null partition": {**DEVICE, "partition": None},
             "extra key": {**DEVICE, "hostname": "h"},
-            "wrong warp": {**DEVICE, "warp_size": 32},
             "wrong reported arch": {**DEVICE, "reported_arch_id": "gfx9420"},
         }
         missing = dict(DEVICE)
@@ -200,6 +198,7 @@ class CaseSchemaTest(unittest.TestCase):
         self.assertNotIn("detail", provenance)
         self.assertNotIn("arch", provenance)
         self.assertNotIn("backend", provenance)
+        self.assertNotIn("warp_size", provenance)
         self.assertEqual(provenance["triton_version"], "3.10.0")
         case = _case(arch="gfx1250", target_arch="gfx1250", provenance=provenance)
         self.assertEqual(case_schema_problems(case), [])
@@ -223,8 +222,6 @@ class CaseSchemaTest(unittest.TestCase):
         }.items():
             with self.subTest(name=name):
                 self.assertTrue(provenance_problems(broken, "gfx1250"))
-        with self.assertRaises(ValueError):
-            compile_only_provenance({**record, "warp_size": 64}, triton_version="3")
         with self.assertRaises(ValueError):
             compile_only_provenance(
                 {k: v for k, v in record.items() if k != "num_cus"},
@@ -303,12 +300,26 @@ class CaseSchemaTest(unittest.TestCase):
         # still validates. `arch` joined it later still (the record-level
         # arch carries filing and validation instead): an old record
         # carrying it -- even a wrong one -- still validates.
+        # `warp_size` joined the retired set with the warp/channel drop
+        # (replay recomputes the width from the arch, so the validator
+        # ignores the stored copy): an old record carrying it -- even a
+        # wrong width or a non-int -- still validates, and so does a
+        # record without it.
         for backend in ("hip", "cuda"):
             with self.subTest(backend=backend):
                 self.assertEqual(
                     provenance_problems({**DEVICE, "backend": backend}, "gfx942"),
                     [],
                 )
+        for warp in (32, 64, True, "64"):
+            with self.subTest(warp=warp):
+                self.assertEqual(
+                    provenance_problems({**DEVICE, "warp_size": warp}, "gfx942"),
+                    [],
+                )
+        nowarp = {k: v for k, v in DEVICE.items() if k != "warp_size"}
+        self.assertEqual(provenance_problems(nowarp, "gfx942"), [])
+        self.assertEqual(case_schema_problems(_case(provenance=nowarp)), [])
         for arch in ("gfx942", "sm90"):
             with self.subTest(arch=arch):
                 self.assertEqual(

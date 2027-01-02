@@ -203,8 +203,6 @@ class SchemaTest(unittest.TestCase):
             "unknown version": lambda i: i.update(schema_version=3),
             "no provenance": lambda i: i.pop("provenance"),
             "null target": lambda i: i.update(target_arch=None),
-            "bool warp": lambda i: i["provenance"].update(warp_size=True),
-            "wrong warp": lambda i: i["provenance"].update(warp_size=32),
             "shared over capacity": lambda i: i.update(
                 launch={"block": {"shared": 65537}}
             ),
